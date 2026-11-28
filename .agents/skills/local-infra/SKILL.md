@@ -9,10 +9,10 @@ Use the built-in `package.json` scripts instead of guessing container names or c
 
 ## Docker Services (`docker-compose.yml`)
 
-| Service | Container | Ports | Credentials / Notes |
-| :--- | :--- | :--- | :--- |
-| **PostgreSQL 16** | `svarakshiya-postgres` | `5432` | DB: `svarakshiya_db`, User/Pass: `postgres`/`postgres` |
-| **MinIO (Local S3)** | `svarakshiya-minio` | `9000` (API), `9001` (UI) | User/Pass: `minioadmin`/`minioadmin`, Bucket: `svarakshiya-assets` |
+| Service              | Container              | Ports                     | Credentials / Notes                                                |
+| :------------------- | :--------------------- | :------------------------ | :----------------------------------------------------------------- |
+| **PostgreSQL 16**    | `svarakshiya-postgres` | `5432`                    | DB: `svarakshiya_db`, User/Pass: `postgres`/`postgres`             |
+| **MinIO (Local S3)** | `svarakshiya-minio`    | `9000` (API), `9001` (UI) | User/Pass: `minioadmin`/`minioadmin`, Bucket: `svarakshiya-assets` |
 
 ## Standard Commands
 
