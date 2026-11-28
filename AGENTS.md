@@ -1,0 +1,35 @@
+# SVARAKSHIYA Core (`svarakshiya-core`) — AI Agent Instructions
+
+> **Source of Truth:** This file defines the mandatory rules for **all AI coding agents** (Antigravity/Gemini, Claude Code, Codex, Cursor, etc.) working in `svarakshiya-core`.
+
+---
+
+## 1. Locked Tech Stack (Do NOT Suggest Alternatives)
+
+- **Runtime:** **Node.js `22.23.5`** (`22.x LTS`) — NEVER use `bun --bun` as the server runtime.
+- **Package Manager:** **Bun (`>= 1.4.0`)** — Use `bun install --frozen-lockfile`, `bun add`, `bunx`. NEVER use `npm install`, `yarn`, or `pnpm`.
+- **Language:** **TypeScript** (strict mode).
+- **Database:** **PostgreSQL 16** (Docker locally, Supabase in staging/production).
+  - **REJECTED:** MongoDB, MySQL, Redis as primary DB, Cassandra, Neo4j.
+- **API Contract:** **Zod** schemas on routes auto-generating **`openapi.json`** (single source of truth for `svarakshiya-web` and future mobile apps).
+- **Auth:** Stateless **JWT Access Token + Refresh Token** + **RBAC** enforced on every protected route.
+- **Video Streaming:** **Bunny Stream** (or Cloudflare Stream) with **HLS + Backend-Signed Short-Lived URLs** after RBAC verification.
+  - **REJECTED:** YouTube Unlisted/Private embeds, raw S3/Supabase Storage MP4 streaming.
+- **Architecture:** **Modular Monolith** over REST/JSON in a **Separate Repo** (`svarakshiya-core`).
+  - **REJECTED:** Go, Python/FastAPI, Monorepo, Microservices/gRPC for MVP.
+
+---
+
+## 2. Coding & Git Standards
+
+1. **Formatting & Types:** All code must pass Prettier (`bun run format:check`), ESLint (`bun run lint`), and TypeScript (`bun run typecheck`).
+2. **Validation First:** Every API endpoint must validate `body`, `params`, and `query` using **Zod** schemas and export OpenAPI metadata.
+3. **RBAC Enforcement:** Never trust client-sent `userId` or `role`. Always derive identity from the verified JWT and check course/channel permissions in PostgreSQL.
+4. **No Secret Leaks:** Never commit `.env` files. Update `.env.example` whenever adding a new environment variable.
+5. **Pre-Commit & Pre-Push:** Never bypass Husky hooks (`--no-verify`). Fix all lint/type errors before committing or pushing.
+
+---
+
+## 3. Available Skills
+
+- `.agents/skills/code-quality-check/SKILL.md` — Run formatting, linting, and TypeScript checks before finishing any task.
