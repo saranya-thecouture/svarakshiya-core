@@ -8,10 +8,17 @@
     "bun": ">=1.4.0"
   },
   "scripts": {
+    "db:up": "docker compose up -d",
+    "db:down": "docker compose down",
+    "db:reset": "docker compose down -v && docker compose up -d",
+    "db:ps": "docker compose ps",
+    "db:logs": "docker compose logs -f postgres",
+    "db:psql": "docker compose exec postgres psql -U postgres -d svarakshiya_db",
     "typecheck": "tsc --noEmit",
     "lint": "eslint .",
     "format": "prettier --write .",
     "format:check": "prettier --check .",
+    "check": "bun run format:check && bun run lint && bun run typecheck",
     "prepare": "husky"
   },
   "lint-staged": {

@@ -30,6 +30,7 @@
 
 ---
 
-## 3. Available Skills
+## 3. Available Skills & Quick Scripts
 
-- `.agents/skills/code-quality-check/SKILL.md` — Run formatting, linting, and TypeScript checks before finishing any task.
+- `.agents/skills/local-infra/SKILL.md` — Local Docker PostgreSQL 16 + MinIO commands (`bun run db:up`, `bun run db:psql`, `bun run db:reset`).
+- `.agents/skills/code-quality-check/SKILL.md` — Run formatting, linting, and TypeScript checks (`bun run check`) before finishing any task.
