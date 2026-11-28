@@ -12,7 +12,7 @@ Use the built-in `package.json` scripts instead of guessing container names or c
 | Service | Container | Ports | Credentials / Notes |
 | :--- | :--- | :--- | :--- |
 | **PostgreSQL 16** | `svarakshiya-postgres` | `5432` | DB: `svarakshiya_db`, User/Pass: `postgres`/`postgres` |
-| **MinIO (Local S3)** | `svarakshiya-minio` | `9000` (API), `9001` (UI) | User/Pass: `minioadmin`/`minioadmin`, Bucket: `svarakshiya-assets` (auto-created by `minio-init`) |
+| **MinIO (Local S3)** | `svarakshiya-minio` | `9000` (API), `9001` (UI) | User/Pass: `minioadmin`/`minioadmin`, Bucket: `svarakshiya-assets` |
 
 ## Standard Commands
 
