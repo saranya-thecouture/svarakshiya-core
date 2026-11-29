@@ -25,8 +25,9 @@
 1. **Formatting & Types:** All code must pass Prettier (`bun run format:check`), ESLint (`bun run lint`), and TypeScript (`bun run typecheck`).
 2. **Validation First:** Every API endpoint must validate `body`, `params`, and `query` using **Zod** schemas and export OpenAPI metadata.
 3. **RBAC Enforcement:** Never trust client-sent `userId` or `role`. Always derive identity from the verified JWT and check course/channel permissions in PostgreSQL.
-4. **No Secret Leaks:** Never commit `.env` files. Update `.env.example` whenever adding a new environment variable.
-5. **Pre-Commit & Pre-Push:** Never bypass Husky hooks (`--no-verify`). Fix all lint/type errors before committing or pushing.
+4. **Global Soft-Delete Only:** Never perform hard `db.delete(...)` in application code. All entity tables use `deleted_at` (`SET deleted_at = NOW()`), and all read queries must filter `deleted_at IS NULL`.
+5. **No Secret Leaks:** Never commit `.env` files. Update `.env.example` whenever adding a new environment variable.
+6. **Pre-Commit & Pre-Push:** Never bypass Husky hooks (`--no-verify`). Fix all lint/type errors before committing or pushing.
 
 ---
 

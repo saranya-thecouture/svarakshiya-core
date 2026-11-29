@@ -1,0 +1,291 @@
+// Paste this into https://dbdiagram.io/d for an interactive, zoomable ER diagram
+
+Table users {
+  id bigint [pk, increment]
+  public_id uuid [unique, not null]
+  username text [unique, not null, note: 'for login & @mentions; auto-generated on OAuth if needed']
+  email text [unique, not null]
+  phone text [unique, note: 'nullable: E.164 format e.g. +91...']
+  password_hash text [note: 'nullable: null for OAuth-only users']
+  is_active boolean [not null, default: true, note: 'false = suspended/banned by admin']
+  last_login_at timestamptz
+  deleted_at timestamptz [note: 'nullable: soft-delete when user exits platform']
+  created_at timestamptz [not null]
+  updated_at timestamptz [not null]
+}
+
+Table user_profiles {
+  user_id bigint [pk, ref: - users.id]
+  first_name text [not null]
+  last_name text
+  avatar_url text
+  headline text
+  bio text
+  location text
+  social_links jsonb [note: 'e.g. { linkedin, instagram, github, website }']
+  is_public boolean [not null, default: true, note: 'controls community profile visibility']
+  deleted_at timestamptz
+  updated_at timestamptz [not null]
+}
+
+Table oauth_accounts {
+  id bigint [pk, increment]
+  user_id bigint [not null, ref: > users.id]
+  provider text [not null, note: 'google | future providers']
+  provider_account_id text [not null]
+  created_at timestamptz [not null]
+
+  indexes {
+    (provider, provider_account_id) [unique]
+  }
+}
+
+Table roles {
+  id bigint [pk, increment]
+  slug text [unique, not null, note: 'admin | instructor | moderator | diamond | platinum | gold | silver | bronze']
+  name text [not null]
+  rank int [not null, default: 0, note: 'Tier hierarchy: Bronze=10, Silver=20, Gold=30, Platinum=40, Diamond=50, Admin=100']
+  is_system boolean [not null, default: false]
+  created_at timestamptz [not null]
+}
+
+Table permissions {
+  id bigint [pk, increment]
+  key text [unique, not null, note: 'e.g. courses:read, meetings:join, ui:vip_section, channels:create']
+  module text [not null, note: 'auth | courses | community | meetings | admin']
+  description text
+  created_at timestamptz [not null]
+}
+
+Table role_permissions {
+  role_id bigint [not null, ref: > roles.id]
+  permission_id bigint [not null, ref: > permissions.id]
+
+  indexes {
+    (role_id, permission_id) [pk]
+  }
+}
+
+Table api_permissions {
+  id bigint [pk, increment]
+  method text [not null, note: 'GET | POST | PATCH | DELETE']
+  route_pattern text [not null, note: 'e.g. /api/v1/courses, /api/v1/meetings/:id']
+  permission_id bigint [ref: > permissions.id, note: 'nullable when is_public = true']
+  is_public boolean [not null, default: false]
+  description text
+  created_at timestamptz [not null]
+
+  indexes {
+    (method, route_pattern) [unique]
+  }
+}
+
+Table user_roles {
+  user_id bigint [not null, ref: > users.id]
+  role_id bigint [not null, ref: > roles.id]
+  assigned_at timestamptz [not null]
+  expires_at timestamptz [note: 'nullable: for time-bound tier access']
+
+  indexes {
+    (user_id, role_id) [pk]
+  }
+}
+
+Table refresh_tokens {
+  id bigint [pk, increment]
+  user_id bigint [not null, ref: > users.id]
+  token_hash text [unique, not null]
+  device_info text
+  expires_at timestamptz [not null]
+  revoked_at timestamptz
+  created_at timestamptz [not null]
+}
+
+Table courses {
+  id bigint [pk, increment]
+  public_id uuid [unique, not null]
+  slug text [unique, not null]
+  title text [not null]
+  description text
+  thumbnail_key text
+  min_role_rank int [not null, default: 0, note: 'Optional tier gate: 0=all, 30=Gold+, etc.']
+  status text [not null, default: 'draft', note: 'draft | published | archived']
+  metadata jsonb
+  deleted_at timestamptz
+  created_at timestamptz [not null]
+  updated_at timestamptz [not null]
+}
+
+Table modules {
+  id bigint [pk, increment]
+  public_id uuid [unique, not null]
+  course_id bigint [not null, ref: > courses.id]
+  title text [not null]
+  position int [not null]
+  deleted_at timestamptz
+  created_at timestamptz [not null]
+}
+
+Table lessons {
+  id bigint [pk, increment]
+  public_id uuid [unique, not null]
+  module_id bigint [not null, ref: > modules.id]
+  title text [not null]
+  content_markdown text
+  practice_prompt text [note: 'Optional creative prompt; learners share voluntarily in showcase channels']
+  video_provider_id text [note: 'Bunny or Cloudflare Stream ID']
+  attachment_key text [note: 'S3 or MinIO object key']
+  duration_seconds int
+  position int [not null]
+  is_free_preview boolean [not null, default: false]
+  deleted_at timestamptz
+  created_at timestamptz [not null]
+}
+
+Table lesson_progress {
+  user_id bigint [not null, ref: > users.id]
+  lesson_id bigint [not null, ref: > lessons.id]
+  watched_seconds int [not null, default: 0]
+  scroll_percent int [not null, default: 0]
+  is_completed boolean [not null, default: false]
+  completed_at timestamptz
+  updated_at timestamptz [not null]
+
+  indexes {
+    (user_id, lesson_id) [pk]
+  }
+}
+
+Table enrollments {
+  id bigint [pk, increment]
+  public_id uuid [unique, not null]
+  user_id bigint [not null, ref: > users.id]
+  course_id bigint [not null, ref: > courses.id]
+  status text [not null, default: 'WAITING', note: 'WAITING | ACTIVE | REJECTED | EXPIRED | REVOKED']
+  registered_at timestamptz [not null]
+  confirmed_at timestamptz [note: 'nullable: set when payment/admin confirms WAITING -> ACTIVE']
+  deleted_at timestamptz
+  created_at timestamptz [not null]
+  updated_at timestamptz [not null]
+}
+
+// [DEFERRED - Not Required for Now]
+// Reason: Strict graded assignments/submissions hurt creative freedom in Art, Stitching, and Beautician courses.
+// Instead, lessons include an optional `practice_prompt` and learners freely showcase work in Community channels.
+Table assignments {
+  id bigint [pk, increment]
+  public_id uuid [unique, not null]
+  lesson_id bigint [not null, ref: > lessons.id]
+  title text [not null]
+  instructions text
+  due_at timestamptz
+  created_at timestamptz [not null]
+}
+
+// [DEFERRED - Not Required for Now]
+Table submissions {
+  id bigint [pk, increment]
+  public_id uuid [unique, not null]
+  assignment_id bigint [not null, ref: > assignments.id]
+  user_id bigint [not null, ref: > users.id]
+  submission_url text
+  attachment_key text
+  notes text
+  status text [not null, default: 'submitted', note: 'submitted | reviewed | needs_revision']
+  feedback text
+  submitted_at timestamptz [not null]
+}
+
+Table sections {
+  id bigint [pk, increment]
+  public_id uuid [unique, not null]
+  course_id bigint [ref: > courses.id, note: 'nullable: if set, requires active enrollment in this course']
+  read_permission_id bigint [ref: > permissions.id, note: 'nullable: optional permission key to view section']
+  min_role_rank int [not null, default: 0, note: '0=all, 30=Gold+ (Platinum/Diamond inherit)']
+  slug text [unique, not null]
+  name text [not null]
+  description text
+  visibility text [not null, default: 'public', note: 'public | restricted']
+  position int [not null]
+  is_archived boolean [not null, default: false]
+  deleted_at timestamptz
+  created_at timestamptz [not null]
+}
+
+Table channels {
+  id bigint [pk, increment]
+  public_id uuid [unique, not null]
+  section_id bigint [not null, ref: > sections.id]
+  course_id bigint [ref: > courses.id, note: 'nullable: optional extra course enrollment gate']
+  read_permission_id bigint [ref: > permissions.id, note: 'nullable: optional permission key to view']
+  post_permission_id bigint [ref: > permissions.id, note: 'nullable: optional permission key to post']
+  min_role_rank int [not null, default: 0, note: '0=all, 30=Gold+ (Platinum/Diamond inherit)']
+  slug text [unique, not null]
+  name text [not null]
+  description text
+  visibility text [not null, default: 'public', note: 'public | restricted']
+  position int [not null]
+  is_archived boolean [not null, default: false]
+  deleted_at timestamptz
+  created_at timestamptz [not null]
+}
+
+Table posts {
+  id bigint [pk, increment]
+  public_id uuid [unique, not null]
+  channel_id bigint [not null, ref: > channels.id]
+  author_id bigint [not null, ref: > users.id]
+  post_type text [not null, note: 'discussion | learning | testimonial | showcase | assignment']
+  title text
+  body text [not null]
+  media_keys jsonb
+  likes_count int [not null, default: 0, note: 'atomic counter: SET likes_count = likes_count + 1']
+  comments_count int [not null, default: 0, note: 'atomic counter: SET comments_count = comments_count + 1']
+  is_pinned boolean [not null, default: false]
+  deleted_at timestamptz
+  created_at timestamptz [not null]
+  updated_at timestamptz [not null]
+}
+
+Table comments {
+  id bigint [pk, increment]
+  public_id uuid [unique, not null]
+  post_id bigint [not null, ref: > posts.id]
+  author_id bigint [not null, ref: > users.id]
+  parent_comment_id bigint [ref: > comments.id, note: 'nullable: nested reply chain']
+  body text [not null]
+  likes_count int [not null, default: 0]
+  deleted_at timestamptz
+  created_at timestamptz [not null]
+}
+
+Table likes {
+  id bigint [pk, increment]
+  user_id bigint [not null, ref: > users.id]
+  post_id bigint [ref: > posts.id, note: 'nullable XOR with comment_id']
+  comment_id bigint [ref: > comments.id, note: 'nullable XOR with post_id']
+  deleted_at timestamptz [note: 'soft-delete on unlike; partial unique index WHERE deleted_at IS NULL']
+  created_at timestamptz [not null]
+}
+
+Table channel_read_states {
+  user_id bigint [not null, ref: > users.id]
+  channel_id bigint [not null, ref: > channels.id]
+  last_read_at timestamptz [not null]
+
+  indexes {
+    (user_id, channel_id) [pk]
+  }
+}
+
+Table notifications {
+  id bigint [pk, increment]
+  public_id uuid [unique, not null]
+  user_id bigint [not null, ref: > users.id]
+  type text [not null, note: 'reply | mention | enrollment | assignment_feedback']
+  title text [not null]
+  body text
+  target_url text
+  is_read boolean [not null, default: false]
+  created_at timestamptz [not null]
+}

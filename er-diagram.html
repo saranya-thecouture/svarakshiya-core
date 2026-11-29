@@ -1,0 +1,678 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>SVARAKSHIYA — Database ER Blueprint (Full RBAC)</title>
+    <style>
+      :root {
+        --bg: #0f172a;
+        --card: #1e293b;
+        --card-header: #334155;
+        --border: #334155;
+        --text: #f8fafc;
+        --muted: #94a3b8;
+        --pk: #f59e0b;
+        --fk: #38bdf8;
+        --uk: #a78bfa;
+        --accent: #22d3ee;
+      }
+      * {
+        box-sizing: border-box;
+      }
+      body {
+        margin: 0;
+        font-family:
+          Inter,
+          system-ui,
+          -apple-system,
+          Segoe UI,
+          Roboto,
+          sans-serif;
+        background: var(--bg);
+        color: var(--text);
+      }
+      header {
+        position: sticky;
+        top: 0;
+        z-index: 20;
+        display: flex;
+        flex-wrap: wrap;
+        gap: 12px;
+        align-items: center;
+        justify-content: space-between;
+        padding: 14px 24px;
+        background: rgba(15, 23, 42, 0.92);
+        backdrop-filter: blur(8px);
+        border-bottom: 1px solid var(--border);
+      }
+      header h1 {
+        margin: 0;
+        font-size: 16px;
+        font-weight: 600;
+      }
+      header p {
+        margin: 2px 0 0;
+        font-size: 12px;
+        color: var(--muted);
+      }
+      .controls {
+        display: flex;
+        gap: 8px;
+        align-items: center;
+      }
+      .btn {
+        background: var(--card);
+        color: var(--text);
+        border: 1px solid var(--border);
+        border-radius: 6px;
+        padding: 6px 12px;
+        font-size: 12px;
+        cursor: pointer;
+      }
+      .btn:hover,
+      .btn.active {
+        border-color: var(--accent);
+        color: var(--accent);
+      }
+      .canvas-wrap {
+        position: relative;
+        overflow: auto;
+        padding: 24px;
+      }
+      .board {
+        position: relative;
+        display: grid;
+        grid-template-columns: repeat(4, minmax(260px, 1fr));
+        gap: 28px;
+        min-width: 1140px;
+        transform-origin: top left;
+      }
+      svg#links {
+        position: absolute;
+        inset: 0;
+        width: 100%;
+        height: 100%;
+        pointer-events: none;
+        z-index: 1;
+      }
+      .domain-col {
+        display: flex;
+        flex-direction: column;
+        gap: 20px;
+        z-index: 2;
+      }
+      .domain-title {
+        font-size: 11px;
+        text-transform: uppercase;
+        letter-spacing: 0.08em;
+        color: var(--accent);
+        font-weight: 700;
+        padding-bottom: 4px;
+        border-bottom: 1px dashed var(--border);
+      }
+      .table-card {
+        background: var(--card);
+        border: 1px solid var(--border);
+        border-radius: 10px;
+        overflow: hidden;
+        transition:
+          border-color 0.15s,
+          box-shadow 0.15s,
+          opacity 0.15s;
+        cursor: pointer;
+      }
+      .table-card.dim {
+        opacity: 0.3;
+      }
+      .table-card.highlight {
+        border-color: var(--accent);
+        box-shadow: 0 0 0 2px rgba(34, 211, 238, 0.25);
+      }
+      .table-head {
+        background: var(--card-header);
+        padding: 8px 12px;
+        font-weight: 600;
+        font-size: 13px;
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+      }
+      .table-head span {
+        font-size: 11px;
+        color: var(--muted);
+        font-weight: 400;
+      }
+      .col-row {
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+        gap: 8px;
+        padding: 5px 12px;
+        font-size: 12px;
+        border-top: 1px solid rgba(51, 65, 85, 0.55);
+      }
+      .col-name {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      }
+      .col-type {
+        color: var(--muted);
+        font-size: 11px;
+        font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      }
+      .badge {
+        font-size: 9px;
+        font-weight: 700;
+        padding: 1px 5px;
+        border-radius: 4px;
+      }
+      .badge.pk {
+        background: rgba(245, 158, 11, 0.18);
+        color: var(--pk);
+      }
+      .badge.fk {
+        background: rgba(56, 189, 248, 0.18);
+        color: var(--fk);
+      }
+      .badge.uk {
+        background: rgba(167, 139, 250, 0.18);
+        color: var(--uk);
+      }
+      .table-card.deferred {
+        background: #172030;
+        border-style: dashed;
+        border-color: #293548;
+      }
+      .table-card.deferred .table-head {
+        background: #1e293b;
+        color: #94a3b8;
+      }
+      .table-card.deferred .col-row {
+        color: #64748b;
+      }
+      .badge.deferred {
+        background: rgba(244, 63, 94, 0.18);
+        color: #fb7185;
+      }
+      path.rel {
+        fill: none;
+        stroke: #475569;
+        stroke-width: 1.5;
+        transition:
+          stroke 0.15s,
+          stroke-width 0.15s,
+          opacity 0.15s;
+      }
+      path.rel.active {
+        stroke: var(--accent);
+        stroke-width: 2.5;
+      }
+      path.rel.dim {
+        opacity: 0.12;
+      }
+    </style>
+  </head>
+  <body>
+    <header>
+      <div>
+        <h1>
+          SVARAKSHIYA — PostgreSQL ER Blueprint (21 Tables · Dual-Key + Profiles + OAuth + Full
+          RBAC)
+        </h1>
+        <p>
+          Click any table to highlight relationships. All tables include standard audit columns
+          (<code>created_at</code>, <code>updated_at</code>, <code>deleted_at</code>).
+        </p>
+      </div>
+      <div class="controls">
+        <button class="btn" id="zoomOut">- Zoom</button>
+        <button class="btn" id="zoomReset">100%</button>
+        <button class="btn" id="zoomIn">+ Zoom</button>
+      </div>
+    </header>
+    <div class="canvas-wrap">
+      <div class="board" id="board">
+        <svg id="links"></svg>
+      </div>
+    </div>
+    <script>
+      const domains = [
+        {
+          title: '1. Auth & Full RBAC',
+          tables: [
+            {
+              name: 'users',
+              cols: [
+                ['id', 'bigint', ['pk']],
+                ['public_id', 'uuid', ['uk']],
+                ['username', 'text', ['uk']],
+                ['email', 'text', ['uk']],
+                ['phone', 'text?', ['uk']],
+                ['password_hash', 'text?', []],
+                ['is_active', 'boolean', []],
+                ['last_login_at', 'timestamptz?', []],
+                ['deleted_at', 'timestamptz?', []],
+                ['created_at', 'timestamptz', []],
+              ],
+            },
+            {
+              name: 'user_profiles',
+              cols: [
+                ['user_id', 'bigint', ['pk', 'fk']],
+                ['first_name', 'text', []],
+                ['last_name', 'text?', []],
+                ['avatar_url', 'text?', []],
+                ['headline', 'text?', []],
+                ['bio', 'text?', []],
+                ['location', 'text?', []],
+                ['social_links', 'jsonb?', []],
+                ['is_public', 'boolean', []],
+              ],
+            },
+            {
+              name: 'oauth_accounts',
+              cols: [
+                ['id', 'bigint', ['pk']],
+                ['user_id', 'bigint', ['fk']],
+                ['provider', 'text', ['uk']],
+                ['provider_account_id', 'text', ['uk']],
+              ],
+            },
+            {
+              name: 'roles',
+              cols: [
+                ['id', 'bigint', ['pk']],
+                ['slug', 'text', ['uk']],
+                ['name', 'text', []],
+                ['rank', 'int (10..100)', []],
+                ['is_system', 'boolean', []],
+              ],
+            },
+            {
+              name: 'permissions',
+              cols: [
+                ['id', 'bigint', ['pk']],
+                ['key', 'text', ['uk']],
+                ['module', 'text', []],
+                ['description', 'text?', []],
+              ],
+            },
+            {
+              name: 'user_roles',
+              cols: [
+                ['user_id', 'bigint', ['pk', 'fk']],
+                ['role_id', 'bigint', ['pk', 'fk']],
+                ['assigned_at', 'timestamptz', []],
+                ['expires_at', 'timestamptz?', []],
+              ],
+            },
+            {
+              name: 'role_permissions',
+              cols: [
+                ['role_id', 'bigint', ['pk', 'fk']],
+                ['permission_id', 'bigint', ['pk', 'fk']],
+              ],
+            },
+            {
+              name: 'api_permissions',
+              cols: [
+                ['id', 'bigint', ['pk']],
+                ['method', 'text', ['uk']],
+                ['route_pattern', 'text', ['uk']],
+                ['permission_id', 'bigint?', ['fk']],
+                ['is_public', 'boolean', []],
+              ],
+            },
+            {
+              name: 'refresh_tokens',
+              cols: [
+                ['id', 'bigint', ['pk']],
+                ['user_id', 'bigint', ['fk']],
+                ['token_hash', 'text', ['uk']],
+                ['expires_at', 'timestamptz', []],
+                ['revoked_at', 'timestamptz?', []],
+              ],
+            },
+          ],
+        },
+        {
+          title: '2. LMS / Course Core',
+          tables: [
+            {
+              name: 'courses',
+              cols: [
+                ['id', 'bigint', ['pk']],
+                ['public_id', 'uuid', ['uk']],
+                ['slug', 'text', ['uk']],
+                ['title', 'text', []],
+                ['min_role_rank', 'int', []],
+                ['status', 'text', []],
+                ['metadata', 'jsonb?', []],
+              ],
+            },
+            {
+              name: 'modules',
+              cols: [
+                ['id', 'bigint', ['pk']],
+                ['public_id', 'uuid', ['uk']],
+                ['course_id', 'bigint', ['fk']],
+                ['title', 'text', []],
+                ['position', 'int', []],
+              ],
+            },
+            {
+              name: 'lessons',
+              cols: [
+                ['id', 'bigint', ['pk']],
+                ['public_id', 'uuid', ['uk']],
+                ['module_id', 'bigint', ['fk']],
+                ['title', 'text', []],
+                ['practice_prompt', 'text?', []],
+                ['video_provider_id', 'text?', []],
+                ['attachment_key', 'text?', []],
+                ['is_free_preview', 'boolean', []],
+                ['position', 'int', []],
+              ],
+            },
+            {
+              name: 'lesson_progress',
+              cols: [
+                ['user_id', 'bigint', ['pk', 'fk']],
+                ['lesson_id', 'bigint', ['pk', 'fk']],
+                ['watched_seconds', 'int', []],
+                ['scroll_percent', 'int', []],
+                ['is_completed', 'boolean', []],
+                ['completed_at', 'timestamptz?', []],
+              ],
+            },
+            {
+              name: 'enrollments',
+              cols: [
+                ['id', 'bigint', ['pk']],
+                ['public_id', 'uuid', ['uk']],
+                ['user_id', 'bigint', ['fk']],
+                ['course_id', 'bigint', ['fk']],
+                ['status', 'text', []],
+                ['registered_at', 'timestamptz', []],
+                ['confirmed_at', 'timestamptz?', []],
+                ['updated_at', 'timestamptz', []],
+                ['deleted_at', 'timestamptz?', []],
+              ],
+            },
+          ],
+        },
+        {
+          title: '3. Assignments & Community',
+          tables: [
+            {
+              name: 'assignments',
+              deferred: true,
+              cols: [
+                ['id', 'bigint', ['pk']],
+                ['public_id', 'uuid', ['uk']],
+                ['lesson_id', 'bigint', ['fk']],
+                ['title', 'text', []],
+                ['due_at', 'timestamptz?', []],
+              ],
+            },
+            {
+              name: 'submissions',
+              deferred: true,
+              cols: [
+                ['id', 'bigint', ['pk']],
+                ['public_id', 'uuid', ['uk']],
+                ['assignment_id', 'bigint', ['fk']],
+                ['user_id', 'bigint', ['fk']],
+                ['submission_url', 'text?', []],
+                ['attachment_key', 'text?', []],
+                ['status', 'text', []],
+              ],
+            },
+            {
+              name: 'sections',
+              cols: [
+                ['id', 'bigint', ['pk']],
+                ['public_id', 'uuid', ['uk']],
+                ['course_id', 'bigint?', ['fk']],
+                ['read_permission_id', 'bigint?', ['fk']],
+                ['min_role_rank', 'int', []],
+                ['slug', 'text', ['uk']],
+                ['name', 'text', []],
+                ['visibility', 'text', []],
+                ['position', 'int', []],
+              ],
+            },
+            {
+              name: 'channels',
+              cols: [
+                ['id', 'bigint', ['pk']],
+                ['public_id', 'uuid', ['uk']],
+                ['section_id', 'bigint', ['fk']],
+                ['course_id', 'bigint?', ['fk']],
+                ['read_permission_id', 'bigint?', ['fk']],
+                ['post_permission_id', 'bigint?', ['fk']],
+                ['min_role_rank', 'int', []],
+                ['slug', 'text', ['uk']],
+                ['name', 'text', []],
+                ['visibility', 'text', []],
+                ['position', 'int', []],
+              ],
+            },
+          ],
+        },
+        {
+          title: '4. Posts, Unreads & Alerts',
+          tables: [
+            {
+              name: 'posts',
+              cols: [
+                ['id', 'bigint', ['pk']],
+                ['public_id', 'uuid', ['uk']],
+                ['channel_id', 'bigint', ['fk']],
+                ['author_id', 'bigint', ['fk']],
+                ['post_type', 'text', []],
+                ['title', 'text?', []],
+                ['body', 'text', []],
+                ['media_keys', 'jsonb?', []],
+                ['likes_count', 'int', []],
+                ['comments_count', 'int', []],
+                ['is_pinned', 'boolean', []],
+              ],
+            },
+            {
+              name: 'comments',
+              cols: [
+                ['id', 'bigint', ['pk']],
+                ['public_id', 'uuid', ['uk']],
+                ['post_id', 'bigint', ['fk']],
+                ['author_id', 'bigint', ['fk']],
+                ['parent_comment_id', 'bigint?', ['fk']],
+                ['body', 'text', []],
+                ['likes_count', 'int', []],
+              ],
+            },
+            {
+              name: 'likes',
+              cols: [
+                ['id', 'bigint', ['pk']],
+                ['user_id', 'bigint', ['fk']],
+                ['post_id', 'bigint?', ['fk']],
+                ['comment_id', 'bigint?', ['fk']],
+                ['deleted_at', 'timestamptz?', []],
+              ],
+            },
+            {
+              name: 'channel_read_states',
+              cols: [
+                ['user_id', 'bigint', ['pk', 'fk']],
+                ['channel_id', 'bigint', ['pk', 'fk']],
+                ['last_read_at', 'timestamptz', []],
+              ],
+            },
+            {
+              name: 'notifications',
+              cols: [
+                ['id', 'bigint', ['pk']],
+                ['public_id', 'uuid', ['uk']],
+                ['user_id', 'bigint', ['fk']],
+                ['type', 'text', []],
+                ['title', 'text', []],
+                ['is_read', 'boolean', []],
+              ],
+            },
+          ],
+        },
+      ];
+
+      const relations = [
+        ['user_profiles', 'users'],
+        ['oauth_accounts', 'users'],
+        ['refresh_tokens', 'users'],
+        ['user_roles', 'users'],
+        ['user_roles', 'roles'],
+        ['role_permissions', 'roles'],
+        ['role_permissions', 'permissions'],
+        ['api_permissions', 'permissions'],
+        ['modules', 'courses'],
+        ['lessons', 'modules'],
+        ['lesson_progress', 'users'],
+        ['lesson_progress', 'lessons'],
+        ['enrollments', 'users'],
+        ['enrollments', 'courses'],
+        ['assignments', 'lessons'],
+        ['submissions', 'assignments'],
+        ['submissions', 'users'],
+        ['sections', 'courses'],
+        ['sections', 'permissions'],
+        ['channels', 'sections'],
+        ['channels', 'courses'],
+        ['channels', 'permissions'],
+        ['posts', 'channels'],
+        ['posts', 'users'],
+        ['comments', 'posts'],
+        ['comments', 'users'],
+        ['likes', 'users'],
+        ['likes', 'posts'],
+        ['likes', 'comments'],
+        ['channel_read_states', 'users'],
+        ['channel_read_states', 'channels'],
+        ['notifications', 'users'],
+      ];
+
+      const board = document.getElementById('board');
+      const svg = document.getElementById('links');
+      const cardMap = new Map();
+      let selected = null;
+      let zoom = 1;
+
+      domains.forEach((d) => {
+        const col = document.createElement('div');
+        col.className = 'domain-col';
+        const title = document.createElement('div');
+        title.className = 'domain-title';
+        title.textContent = d.title;
+        col.appendChild(title);
+
+        d.tables.forEach((t) => {
+          const card = document.createElement('div');
+          card.className = t.deferred ? 'table-card deferred' : 'table-card';
+          card.dataset.table = t.name;
+
+          const head = document.createElement('div');
+          head.className = 'table-head';
+          const badge = t.deferred ? `<span class="badge deferred">DEFERRED</span>` : '';
+          head.innerHTML = `<span>${t.name} ${badge}</span><span>${t.cols.length} cols</span>`;
+          card.appendChild(head);
+
+          t.cols.forEach(([name, type, flags]) => {
+            const row = document.createElement('div');
+            row.className = 'col-row';
+            const badges = flags
+              .map((f) => `<span class="badge ${f}">${f.toUpperCase()}</span>`)
+              .join('');
+            row.innerHTML = `<span class="col-name">${badges}${name}</span><span class="col-type">${type}</span>`;
+            card.appendChild(row);
+          });
+
+          card.addEventListener('click', () => {
+            selected = selected === t.name ? null : t.name;
+            updateHighlight();
+          });
+
+          cardMap.set(t.name, card);
+          col.appendChild(card);
+        });
+
+        board.appendChild(col);
+      });
+
+      function drawLines() {
+        svg.innerHTML = '';
+        const bRect = board.getBoundingClientRect();
+        relations.forEach(([from, to]) => {
+          const c1 = cardMap.get(from);
+          const c2 = cardMap.get(to);
+          if (!c1 || !c2) return;
+          const r1 = c1.getBoundingClientRect();
+          const r2 = c2.getBoundingClientRect();
+          const x1 = (r1.left + r1.width / 2 - bRect.left) / zoom;
+          const y1 = (r1.top + r1.height / 2 - bRect.top) / zoom;
+          const x2 = (r2.left + r2.width / 2 - bRect.left) / zoom;
+          const y2 = (r2.top + r2.height / 2 - bRect.top) / zoom;
+          const mx = Math.abs(x1 - x2) < 10 ? x1 + 170 : (x1 + x2) / 2;
+          const path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+          path.setAttribute('d', `M ${x1} ${y1} C ${mx} ${y1}, ${mx} ${y2}, ${x2} ${y2}`);
+          path.setAttribute('class', 'rel');
+          path.dataset.from = from;
+          path.dataset.to = to;
+          svg.appendChild(path);
+        });
+        updateHighlight();
+      }
+
+      function updateHighlight() {
+        const connected = new Set();
+        if (selected) {
+          connected.add(selected);
+          relations.forEach(([a, b]) => {
+            if (a === selected) connected.add(b);
+            if (b === selected) connected.add(a);
+          });
+        }
+
+        cardMap.forEach((card, name) => {
+          card.classList.toggle('highlight', Boolean(selected && connected.has(name)));
+          card.classList.toggle('dim', Boolean(selected && !connected.has(name)));
+        });
+
+        svg.querySelectorAll('path.rel').forEach((p) => {
+          const active = selected && (p.dataset.from === selected || p.dataset.to === selected);
+          p.classList.toggle('active', Boolean(active));
+          p.classList.toggle('dim', Boolean(selected && !active));
+        });
+      }
+
+      document.getElementById('zoomIn').onclick = () => {
+        zoom = Math.min(1.4, +(zoom + 0.1).toFixed(1));
+        board.style.transform = `scale(${zoom})`;
+        drawLines();
+      };
+      document.getElementById('zoomOut').onclick = () => {
+        zoom = Math.max(0.6, +(zoom - 0.1).toFixed(1));
+        board.style.transform = `scale(${zoom})`;
+        drawLines();
+      };
+      document.getElementById('zoomReset').onclick = () => {
+        zoom = 1;
+        board.style.transform = 'scale(1)';
+        drawLines();
+      };
+
+      window.addEventListener('resize', drawLines);
+      requestAnimationFrame(drawLines);
+    </script>
+  </body>
+</html>
