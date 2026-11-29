@@ -5,6 +5,7 @@ import swaggerUi from '@fastify/swagger-ui';
 import { sql } from 'drizzle-orm';
 import Fastify, { type FastifyInstance } from 'fastify';
 import {
+  hasZodFastifySchemaValidationErrors,
   jsonSchemaTransform,
   serializerCompiler,
   validatorCompiler,
@@ -13,6 +14,9 @@ import {
 import { z } from 'zod';
 import { env } from './config/env.js';
 import { db } from './db/index.js';
+import { AppError } from './lib/errors.js';
+import { apiPermissionGuard } from './lib/rbac.js';
+import { authRoutes } from './modules/auth/auth.routes.js';
 
 export async function buildApp(): Promise<FastifyInstance> {
   const app = Fastify({
@@ -23,6 +27,37 @@ export async function buildApp(): Promise<FastifyInstance> {
 
   app.setValidatorCompiler(validatorCompiler);
   app.setSerializerCompiler(serializerCompiler);
+
+  app.setErrorHandler((error, _request, reply) => {
+    if (error instanceof AppError) {
+      return reply.status(error.statusCode).send({
+        error: {
+          code: error.code,
+          message: error.message,
+          ...(error.details !== undefined ? { details: error.details } : {}),
+        },
+      });
+    }
+
+    if (hasZodFastifySchemaValidationErrors(error)) {
+      return reply.status(400).send({
+        error: {
+          code: 'VALIDATION_ERROR',
+          message: 'Request validation failed',
+          details: error.validation,
+        },
+      });
+    }
+
+    app.log.error(error);
+    const fallbackMessage = error instanceof Error ? error.message : 'Internal server error';
+    return reply.status(500).send({
+      error: {
+        code: 'INTERNAL_SERVER_ERROR',
+        message: env.NODE_ENV === 'production' ? 'Internal server error' : fallbackMessage,
+      },
+    });
+  });
 
   await app.register(cors, {
     origin: env.CORS_ORIGIN.split(',').map((origin) => origin.trim()),
@@ -54,6 +89,8 @@ export async function buildApp(): Promise<FastifyInstance> {
   await app.register(swaggerUi, {
     routePrefix: '/docs',
   });
+
+  app.addHook('preHandler', apiPermissionGuard);
 
   const typedApp = app.withTypeProvider<ZodTypeProvider>();
 
@@ -91,6 +128,8 @@ export async function buildApp(): Promise<FastifyInstance> {
       };
     },
   );
+
+  await app.register(authRoutes, { prefix: '/api/v1/auth' });
 
   return app;
 }

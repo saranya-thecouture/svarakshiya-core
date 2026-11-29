@@ -1,0 +1,451 @@
+import crypto from 'node:crypto';
+import bcrypt from 'bcryptjs';
+import { and, eq, isNull, or } from 'drizzle-orm';
+import { OAuth2Client } from 'google-auth-library';
+import { env } from '../../config/env.js';
+import { db } from '../../db/index.js';
+import {
+  oauthAccounts,
+  refreshTokens,
+  roles,
+  userProfiles,
+  userRoles,
+  users,
+} from '../../db/schema.js';
+import { AppError } from '../../lib/errors.js';
+import { hashToken, signAccessToken, signRefreshToken, verifyRefreshToken } from '../../lib/jwt.js';
+import { getUserAuthContext } from '../../lib/rbac.js';
+import type { GoogleAuthBody, GoogleLinkBody, LoginBody, RegisterBody } from './auth.schema.js';
+
+const BCRYPT_ROUNDS = 12;
+const DEFAULT_ROLE_SLUG = 'bronze';
+
+const googleClient = env.GOOGLE_CLIENT_ID ? new OAuth2Client(env.GOOGLE_CLIENT_ID) : null;
+
+async function verifyGoogleIdToken(idToken: string) {
+  if (!googleClient || !env.GOOGLE_CLIENT_ID) {
+    throw new AppError(503, 'OAUTH_NOT_CONFIGURED', 'Google OAuth is not configured on the server');
+  }
+
+  let payload;
+  try {
+    const ticket = await googleClient.verifyIdToken({
+      idToken,
+      audience: env.GOOGLE_CLIENT_ID,
+    });
+    payload = ticket.getPayload();
+  } catch {
+    throw new AppError(401, 'INVALID_GOOGLE_TOKEN', 'Invalid or expired Google ID token');
+  }
+
+  if (!payload?.sub || !payload.email || !payload.email_verified) {
+    throw new AppError(401, 'INVALID_GOOGLE_TOKEN', 'Google account email is not verified');
+  }
+
+  return {
+    googleSub: payload.sub,
+    email: payload.email.toLowerCase(),
+    firstName: payload.given_name ?? payload.name ?? payload.email.split('@')[0] ?? 'Learner',
+    lastName: payload.family_name ?? null,
+    avatarUrl: payload.picture ?? null,
+  };
+}
+
+function generateUsernameCandidate(email: string): string {
+  const base = (email.split('@')[0] ?? 'user').replace(/[^a-zA-Z0-9_]/g, '_').toLowerCase();
+  const suffix = crypto.randomBytes(3).toString('hex');
+  return `${base.slice(0, 20)}_${suffix}`;
+}
+
+async function issueSessionTokens(userId: number, publicId: string, deviceInfo?: string) {
+  const [accessToken, refresh] = await Promise.all([
+    signAccessToken(publicId),
+    signRefreshToken(publicId),
+  ]);
+
+  await db.insert(refreshTokens).values({
+    userId,
+    tokenHash: refresh.tokenHash,
+    deviceInfo: deviceInfo ?? null,
+    expiresAt: refresh.expiresAt,
+  });
+
+  const [authCtx, profile] = await Promise.all([
+    getUserAuthContext(publicId),
+    db
+      .select({
+        firstName: userProfiles.firstName,
+        lastName: userProfiles.lastName,
+        avatarUrl: userProfiles.avatarUrl,
+      })
+      .from(userProfiles)
+      .where(and(eq(userProfiles.userId, userId), isNull(userProfiles.deletedAt)))
+      .limit(1)
+      .then((rows) => rows[0]),
+  ]);
+
+  return {
+    accessToken,
+    refreshToken: refresh.token,
+    user: {
+      id: authCtx.publicId,
+      username: authCtx.username,
+      email: authCtx.email,
+      firstName: profile?.firstName ?? authCtx.username,
+      lastName: profile?.lastName ?? null,
+      avatarUrl: profile?.avatarUrl ?? null,
+      roles: authCtx.roles,
+      permissions: authCtx.permissions,
+      maxRank: authCtx.maxRank,
+    },
+  };
+}
+
+export async function registerWithPassword(input: RegisterBody, deviceInfo?: string) {
+  const existing = await db
+    .select({ id: users.id, email: users.email, username: users.username, phone: users.phone })
+    .from(users)
+    .where(
+      and(
+        isNull(users.deletedAt),
+        or(
+          eq(users.email, input.email),
+          eq(users.username, input.username),
+          input.phone ? eq(users.phone, input.phone) : undefined,
+        ),
+      ),
+    )
+    .limit(1);
+
+  const conflict = existing[0];
+  if (conflict) {
+    if (conflict.email === input.email) {
+      throw new AppError(409, 'EMAIL_EXISTS', 'An account with this email already exists');
+    }
+    if (conflict.username === input.username) {
+      throw new AppError(409, 'USERNAME_EXISTS', 'This username is already taken');
+    }
+    throw new AppError(409, 'PHONE_EXISTS', 'An account with this phone number already exists');
+  }
+
+  const passwordHash = await bcrypt.hash(input.password, BCRYPT_ROUNDS);
+
+  const created = await db.transaction(async (tx) => {
+    const [newUser] = await tx
+      .insert(users)
+      .values({
+        username: input.username,
+        email: input.email,
+        phone: input.phone ?? null,
+        passwordHash,
+        lastLoginAt: new Date(),
+      })
+      .returning({ id: users.id, publicId: users.publicId });
+
+    if (!newUser) {
+      throw new AppError(500, 'USER_CREATE_FAILED', 'Failed to create user');
+    }
+
+    await tx.insert(userProfiles).values({
+      userId: newUser.id,
+      firstName: input.firstName,
+      lastName: input.lastName ?? null,
+    });
+
+    const [defaultRole] = await tx
+      .select({ id: roles.id })
+      .from(roles)
+      .where(and(eq(roles.slug, DEFAULT_ROLE_SLUG), isNull(roles.deletedAt)))
+      .limit(1);
+
+    if (defaultRole) {
+      await tx.insert(userRoles).values({
+        userId: newUser.id,
+        roleId: defaultRole.id,
+      });
+    }
+
+    return newUser;
+  });
+
+  return issueSessionTokens(created.id, created.publicId, deviceInfo);
+}
+
+export async function loginWithPassword(input: LoginBody) {
+  const identifier = input.identifier.toLowerCase();
+
+  const [user] = await db
+    .select({
+      id: users.id,
+      publicId: users.publicId,
+      passwordHash: users.passwordHash,
+      isActive: users.isActive,
+    })
+    .from(users)
+    .where(
+      and(isNull(users.deletedAt), or(eq(users.email, identifier), eq(users.username, identifier))),
+    )
+    .limit(1);
+
+  if (!user || !user.passwordHash) {
+    throw new AppError(401, 'INVALID_CREDENTIALS', 'Invalid email/username or password');
+  }
+
+  if (!user.isActive) {
+    throw new AppError(403, 'ACCOUNT_SUSPENDED', 'Your account has been suspended');
+  }
+
+  const isMatch = await bcrypt.compare(input.password, user.passwordHash);
+  if (!isMatch) {
+    throw new AppError(401, 'INVALID_CREDENTIALS', 'Invalid email/username or password');
+  }
+
+  await db.update(users).set({ lastLoginAt: new Date() }).where(eq(users.id, user.id));
+
+  return issueSessionTokens(user.id, user.publicId, input.deviceInfo);
+}
+
+export async function loginOrRegisterWithGoogle(input: GoogleAuthBody) {
+  const google = await verifyGoogleIdToken(input.idToken);
+
+  const [linked] = await db
+    .select({ userId: oauthAccounts.userId })
+    .from(oauthAccounts)
+    .where(
+      and(
+        eq(oauthAccounts.provider, 'google'),
+        eq(oauthAccounts.providerAccountId, google.googleSub),
+        isNull(oauthAccounts.deletedAt),
+      ),
+    )
+    .limit(1);
+
+  if (linked) {
+    const [existingUser] = await db
+      .select({ id: users.id, publicId: users.publicId, isActive: users.isActive })
+      .from(users)
+      .where(and(eq(users.id, linked.userId), isNull(users.deletedAt)))
+      .limit(1);
+
+    if (!existingUser) {
+      throw new AppError(401, 'UNAUTHORIZED', 'Account no longer exists');
+    }
+    if (!existingUser.isActive) {
+      throw new AppError(403, 'ACCOUNT_SUSPENDED', 'Your account has been suspended');
+    }
+
+    await db.update(users).set({ lastLoginAt: new Date() }).where(eq(users.id, existingUser.id));
+    return issueSessionTokens(existingUser.id, existingUser.publicId, input.deviceInfo);
+  }
+
+  const [emailOwner] = await db
+    .select({ id: users.id, passwordHash: users.passwordHash })
+    .from(users)
+    .where(and(eq(users.email, google.email), isNull(users.deletedAt)))
+    .limit(1);
+
+  if (emailOwner) {
+    throw new AppError(
+      409,
+      'OAUTH_LINK_REQUIRED',
+      'An account with this email already exists. Confirm your existing password to link Google.',
+    );
+  }
+
+  const created = await db.transaction(async (tx) => {
+    const [newUser] = await tx
+      .insert(users)
+      .values({
+        username: generateUsernameCandidate(google.email),
+        email: google.email,
+        passwordHash: null,
+        lastLoginAt: new Date(),
+      })
+      .returning({ id: users.id, publicId: users.publicId });
+
+    if (!newUser) {
+      throw new AppError(500, 'USER_CREATE_FAILED', 'Failed to create OAuth user');
+    }
+
+    await tx.insert(userProfiles).values({
+      userId: newUser.id,
+      firstName: google.firstName,
+      lastName: google.lastName,
+      avatarUrl: google.avatarUrl,
+    });
+
+    await tx.insert(oauthAccounts).values({
+      userId: newUser.id,
+      provider: 'google',
+      providerAccountId: google.googleSub,
+    });
+
+    const [defaultRole] = await tx
+      .select({ id: roles.id })
+      .from(roles)
+      .where(and(eq(roles.slug, DEFAULT_ROLE_SLUG), isNull(roles.deletedAt)))
+      .limit(1);
+
+    if (defaultRole) {
+      await tx.insert(userRoles).values({
+        userId: newUser.id,
+        roleId: defaultRole.id,
+      });
+    }
+
+    return newUser;
+  });
+
+  return issueSessionTokens(created.id, created.publicId, input.deviceInfo);
+}
+
+export async function linkGoogleAccount(input: GoogleLinkBody) {
+  const google = await verifyGoogleIdToken(input.idToken);
+
+  const [user] = await db
+    .select({
+      id: users.id,
+      publicId: users.publicId,
+      passwordHash: users.passwordHash,
+      isActive: users.isActive,
+    })
+    .from(users)
+    .where(and(eq(users.email, google.email), isNull(users.deletedAt)))
+    .limit(1);
+
+  if (!user || !user.passwordHash) {
+    throw new AppError(404, 'ACCOUNT_NOT_FOUND', 'No password-based account found for this email');
+  }
+
+  if (!user.isActive) {
+    throw new AppError(403, 'ACCOUNT_SUSPENDED', 'Your account has been suspended');
+  }
+
+  const isMatch = await bcrypt.compare(input.password, user.passwordHash);
+  if (!isMatch) {
+    throw new AppError(401, 'INVALID_CREDENTIALS', 'Incorrect password');
+  }
+
+  await db.transaction(async (tx) => {
+    const [alreadyLinked] = await tx
+      .select({ id: oauthAccounts.id })
+      .from(oauthAccounts)
+      .where(
+        and(
+          eq(oauthAccounts.provider, 'google'),
+          eq(oauthAccounts.providerAccountId, google.googleSub),
+          isNull(oauthAccounts.deletedAt),
+        ),
+      )
+      .limit(1);
+
+    if (!alreadyLinked) {
+      await tx.insert(oauthAccounts).values({
+        userId: user.id,
+        provider: 'google',
+        providerAccountId: google.googleSub,
+      });
+    }
+
+    await tx.update(users).set({ lastLoginAt: new Date() }).where(eq(users.id, user.id));
+  });
+
+  return issueSessionTokens(user.id, user.publicId, input.deviceInfo);
+}
+
+export async function rotateRefreshToken(refreshToken: string, deviceInfo?: string) {
+  let payload;
+  try {
+    payload = await verifyRefreshToken(refreshToken);
+  } catch {
+    throw new AppError(401, 'INVALID_REFRESH_TOKEN', 'Refresh token is invalid or expired');
+  }
+
+  const tokenHash = hashToken(refreshToken);
+  const [stored] = await db
+    .select({
+      id: refreshTokens.id,
+      userId: refreshTokens.userId,
+      revokedAt: refreshTokens.revokedAt,
+      expiresAt: refreshTokens.expiresAt,
+    })
+    .from(refreshTokens)
+    .where(and(eq(refreshTokens.tokenHash, tokenHash), isNull(refreshTokens.deletedAt)))
+    .limit(1);
+
+  if (!stored || stored.revokedAt || stored.expiresAt <= new Date()) {
+    throw new AppError(401, 'INVALID_REFRESH_TOKEN', 'Refresh token has been revoked or expired');
+  }
+
+  await db
+    .update(refreshTokens)
+    .set({ revokedAt: new Date() })
+    .where(eq(refreshTokens.id, stored.id));
+
+  return issueSessionTokens(stored.userId, payload.sub, deviceInfo);
+}
+
+export async function revokeRefreshToken(refreshToken: string): Promise<void> {
+  const tokenHash = hashToken(refreshToken);
+  await db
+    .update(refreshTokens)
+    .set({ revokedAt: new Date() })
+    .where(and(eq(refreshTokens.tokenHash, tokenHash), isNull(refreshTokens.revokedAt)));
+}
+
+export async function getMeProfile(publicId: string) {
+  const authCtx = await getUserAuthContext(publicId);
+
+  const [userRow] = await db
+    .select({
+      phone: users.phone,
+      isActive: users.isActive,
+      lastLoginAt: users.lastLoginAt,
+    })
+    .from(users)
+    .where(eq(users.id, authCtx.userId))
+    .limit(1);
+
+  const [profile] = await db
+    .select({
+      firstName: userProfiles.firstName,
+      lastName: userProfiles.lastName,
+      avatarUrl: userProfiles.avatarUrl,
+      headline: userProfiles.headline,
+      bio: userProfiles.bio,
+      location: userProfiles.location,
+      socialLinks: userProfiles.socialLinks,
+      isPublic: userProfiles.isPublic,
+    })
+    .from(userProfiles)
+    .where(and(eq(userProfiles.userId, authCtx.userId), isNull(userProfiles.deletedAt)))
+    .limit(1);
+
+  if (!userRow || !profile) {
+    throw new AppError(404, 'PROFILE_NOT_FOUND', 'User profile not found');
+  }
+
+  return {
+    user: {
+      id: authCtx.publicId,
+      username: authCtx.username,
+      email: authCtx.email,
+      phone: userRow.phone,
+      isActive: userRow.isActive,
+      lastLoginAt: userRow.lastLoginAt ? userRow.lastLoginAt.toISOString() : null,
+    },
+    profile: {
+      firstName: profile.firstName,
+      lastName: profile.lastName,
+      avatarUrl: profile.avatarUrl,
+      headline: profile.headline,
+      bio: profile.bio,
+      location: profile.location,
+      socialLinks: profile.socialLinks ?? null,
+      isPublic: profile.isPublic,
+    },
+    roles: authCtx.roles,
+    permissions: authCtx.permissions,
+    maxRank: authCtx.maxRank,
+  };
+}
