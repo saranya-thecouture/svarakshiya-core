@@ -8,8 +8,8 @@
 
 - **Runtime:** **Node.js `22.23.5`** (`22.x LTS`) — NEVER use `bun --bun` as the server runtime.
 - **Package Manager:** **Bun (`>= 1.4.0`)** — Use `bun install --frozen-lockfile`, `bun add`, `bunx`. NEVER use `npm install`, `yarn`, or `pnpm`.
-- **Language:** **TypeScript** (strict mode).
-- **Database:** **PostgreSQL 16** (Docker locally, Supabase in staging/production).
+- **Language & Framework:** **TypeScript** (strict mode) + **Fastify** (`fastify-type-provider-zod` + `@fastify/swagger`). Do NOT switch to Express.
+- **Database & ORM:** **PostgreSQL 16** + **Drizzle ORM** (`drizzle-orm` + `pg` + `drizzle-kit`). Do NOT switch to Prisma.
   - **REJECTED:** MongoDB, MySQL, Redis as primary DB, Cassandra, Neo4j.
 - **API Contract:** **Zod** schemas on routes auto-generating **`openapi.json`** (single source of truth for `svarakshiya-web` and future mobile apps).
 - **Auth:** Stateless **JWT Access Token + Refresh Token** + **RBAC** enforced on every protected route.
