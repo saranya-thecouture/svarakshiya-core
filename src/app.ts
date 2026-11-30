@@ -49,6 +49,23 @@ export async function buildApp(): Promise<FastifyInstance> {
       });
     }
 
+    if (
+      typeof error === 'object' &&
+      error !== null &&
+      'statusCode' in error &&
+      typeof (error as { statusCode?: unknown }).statusCode === 'number'
+    ) {
+      const fastifyErr = error as { statusCode: number; code?: string; message: string };
+      if (fastifyErr.statusCode >= 400 && fastifyErr.statusCode < 500) {
+        return reply.status(fastifyErr.statusCode).send({
+          error: {
+            code: fastifyErr.code ?? 'BAD_REQUEST',
+            message: fastifyErr.message,
+          },
+        });
+      }
+    }
+
     app.log.error(error);
     const fallbackMessage = error instanceof Error ? error.message : 'Internal server error';
     return reply.status(500).send({
