@@ -1,0 +1,139 @@
+import type { FastifyInstance } from 'fastify';
+import type { ZodTypeProvider } from 'fastify-type-provider-zod';
+import { z } from 'zod';
+import { requireAuth } from '../../lib/rbac.js';
+import {
+  authTokensResponseSchema,
+  googleAuthBodySchema,
+  googleLinkBodySchema,
+  loginBodySchema,
+  logoutBodySchema,
+  meResponseSchema,
+  refreshBodySchema,
+  registerBodySchema,
+} from './auth.schema.js';
+import {
+  getMeProfile,
+  linkGoogleAccount,
+  loginOrRegisterWithGoogle,
+  loginWithPassword,
+  registerWithPassword,
+  revokeRefreshToken,
+  rotateRefreshToken,
+} from './auth.service.js';
+
+export async function authRoutes(app: FastifyInstance): Promise<void> {
+  const typed = app.withTypeProvider<ZodTypeProvider>();
+
+  typed.post(
+    '/register',
+    {
+      schema: {
+        tags: ['Auth'],
+        summary: 'Register a new user with email, username, password, and profile',
+        body: registerBodySchema,
+        response: {
+          201: authTokensResponseSchema,
+        },
+      },
+    },
+    async (request, reply) => {
+      const result = await registerWithPassword(request.body, request.headers['user-agent']);
+      return reply.status(201).send(result);
+    },
+  );
+
+  typed.post(
+    '/login',
+    {
+      schema: {
+        tags: ['Auth'],
+        summary: 'Sign in with email or username and password',
+        body: loginBodySchema,
+        response: {
+          200: authTokensResponseSchema,
+        },
+      },
+    },
+    async (request) => loginWithPassword(request.body),
+  );
+
+  typed.post(
+    '/google',
+    {
+      schema: {
+        tags: ['Auth'],
+        summary: 'Sign in or register directly with Google ID token',
+        body: googleAuthBodySchema,
+        response: {
+          200: authTokensResponseSchema,
+        },
+      },
+    },
+    async (request) => loginOrRegisterWithGoogle(request.body),
+  );
+
+  typed.post(
+    '/google/link',
+    {
+      schema: {
+        tags: ['Auth'],
+        summary: 'Link Google account to an existing email/password account after password check',
+        body: googleLinkBodySchema,
+        response: {
+          200: authTokensResponseSchema,
+        },
+      },
+    },
+    async (request) => linkGoogleAccount(request.body),
+  );
+
+  typed.post(
+    '/refresh',
+    {
+      schema: {
+        tags: ['Auth'],
+        summary: 'Rotate refresh token and issue a new access/refresh token pair',
+        body: refreshBodySchema,
+        response: {
+          200: authTokensResponseSchema,
+        },
+      },
+    },
+    async (request) => rotateRefreshToken(request.body.refreshToken, request.body.deviceInfo),
+  );
+
+  typed.post(
+    '/logout',
+    {
+      schema: {
+        tags: ['Auth'],
+        summary: 'Revoke refresh token (sign out)',
+        body: logoutBodySchema,
+        response: {
+          200: z.object({ success: z.literal(true) }),
+        },
+      },
+    },
+    async (request) => {
+      await revokeRefreshToken(request.body.refreshToken);
+      return { success: true as const };
+    },
+  );
+
+  typed.get(
+    '/me',
+    {
+      preHandler: [requireAuth],
+      schema: {
+        tags: ['Auth'],
+        summary: 'Get authenticated user, profile, roles, permissions, and tier rank',
+        security: [{ bearerAuth: [] }],
+        response: {
+          200: meResponseSchema,
+        },
+      },
+    },
+    async (request) => getMeProfile(request.authUser!.publicId),
+  );
+}
