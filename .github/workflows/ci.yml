@@ -1,15 +1,18 @@
-name: CI
+name: CI (Checks, Migrate & Preview Deploy)
 
 on:
   pull_request:
     branches: [main, staging]
-  push:
-    branches: [main]
+    types: [labeled]
+  workflow_dispatch:
 
 jobs:
   ci:
     name: ci
     runs-on: ubuntu-latest
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event_name == 'pull_request' && github.event.action == 'labeled' && github.event.label.name == 'Deploy Preview')
 
     steps:
       - name: Checkout
@@ -33,3 +36,87 @@ jobs:
 
       - name: Build
         run: bun run build
+
+  deploy-preview:
+    name: Migrate & Deploy Preview (Vercel)
+    needs: ci
+    runs-on: ubuntu-latest
+    environment: Preview
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event_name == 'pull_request' &&
+      github.event.action == 'labeled' &&
+      github.event.label.name == 'Deploy Preview' &&
+      github.event.pull_request.head.repo.full_name == github.repository)
+
+    env:
+      VERCEL_ORG_ID: ${{ secrets.VERCEL_ORG_ID }}
+      VERCEL_PROJECT_ID: ${{ secrets.VERCEL_PROJECT_ID }}
+
+    steps:
+      - name: Verify actor has Write access
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          PERM=$(gh api "repos/${{ github.repository }}/collaborators/${{ github.actor }}/permission" --jq '.permission' 2>/dev/null || echo "none")
+          echo "Actor ${{ github.actor }} permission: $PERM"
+          case "$PERM" in
+            admin|maintain|write) ;;
+            *)
+              echo "Preview deploy requires Write access or higher."
+              exit 1
+              ;;
+          esac
+
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version-file: '.nvmrc'
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: latest
+
+      - name: Install dependencies
+        run: bun install --frozen-lockfile
+
+      - name: Run Drizzle Migrations (Preview DB)
+        env:
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+        run: bunx drizzle-kit migrate
+
+      - name: Install Vercel CLI
+        run: bun add -g vercel
+
+      - name: Pull Vercel Preview Environment
+        run: vercel pull --yes --environment=preview --token=${{ secrets.VERCEL_TOKEN }}
+
+      - name: Build Preview Artifact
+        run: vercel build --token=${{ secrets.VERCEL_TOKEN }}
+
+      - name: Deploy Preview to Vercel
+        run: |
+          URL=$(vercel deploy --prebuilt \
+            --meta githubDeployment=1 \
+            --meta githubOrg="${{ github.repository_owner }}" \
+            --meta githubRepo="${{ github.event.repository.name }}" \
+            --meta githubCommitRef="${{ github.head_ref || github.ref_name }}" \
+            --meta githubCommitSha="${{ github.event.pull_request.head.sha || github.sha }}" \
+            --meta githubCommitAuthorLogin="${{ github.actor }}" \
+            --meta githubCommitAuthorName="${{ github.actor }}" \
+            --meta githubCommitMessage="${{ github.event.pull_request.title || 'Manual Preview Deploy' }}" \
+            --meta githubPrId="${{ github.event.pull_request.number || '' }}" \
+            --token=${{ secrets.VERCEL_TOKEN }})
+          echo "Deployment URL: $URL"
+          HOST="${URL#https://}"
+          DEPLOY_ID=$(curl -fsS -H "Authorization: Bearer ${{ secrets.VERCEL_TOKEN }}" \
+            "https://api.vercel.com/v13/deployments/${HOST}?teamId=${VERCEL_ORG_ID}" | jq -r '.id')
+          curl -fsS -X POST -H "Authorization: Bearer ${{ secrets.VERCEL_TOKEN }}" \
+            -H "Content-Type: application/json" \
+            -d '{"alias":"svarakshiya-core-preview.vercel.app"}' \
+            "https://api.vercel.com/v2/deployments/${DEPLOY_ID}/aliases?teamId=${VERCEL_ORG_ID}" >/dev/null
+          echo "Preview Alias: https://svarakshiya-core-preview.vercel.app" >> "$GITHUB_STEP_SUMMARY"
