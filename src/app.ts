@@ -1,7 +1,6 @@
 import cors from '@fastify/cors';
 import helmet from '@fastify/helmet';
 import swagger from '@fastify/swagger';
-import swaggerUi from '@fastify/swagger-ui';
 import { sql } from 'drizzle-orm';
 import Fastify, { type FastifyInstance } from 'fastify';
 import {
@@ -103,9 +102,12 @@ export async function buildApp(): Promise<FastifyInstance> {
     transform: jsonSchemaTransform,
   });
 
-  await app.register(swaggerUi, {
-    routePrefix: '/docs',
-  });
+  if (!process.env.VERCEL) {
+    const { default: swaggerUi } = await import('@fastify/swagger-ui');
+    await app.register(swaggerUi, {
+      routePrefix: '/docs',
+    });
+  }
 
   app.addHook('preHandler', apiPermissionGuard);
 
