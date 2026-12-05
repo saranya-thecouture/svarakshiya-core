@@ -15,6 +15,7 @@ import { env } from './config/env.js';
 import { db } from './db/index.js';
 import { AppError } from './lib/errors.js';
 import { apiPermissionGuard } from './lib/rbac.js';
+import { attachmentsRoutes } from './modules/attachments/attachments.routes.js';
 import { authRoutes } from './modules/auth/auth.routes.js';
 import { communityRoutes } from './modules/community/community.routes.js';
 import { coursesRoutes } from './modules/courses/courses.routes.js';
@@ -153,6 +154,7 @@ export async function buildApp(): Promise<FastifyInstance> {
   await app.register(authRoutes, { prefix: '/api/v1/auth' });
   await app.register(coursesRoutes, { prefix: '/api/v1/courses' });
   await app.register(communityRoutes, { prefix: '/api/v1/community' });
+  await app.register(attachmentsRoutes, { prefix: '/api/v1/attachments' });
 
   return app;
 }

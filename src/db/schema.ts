@@ -202,6 +202,7 @@ export const courses = pgTable(
     publicId: uuid('public_id').defaultRandom().notNull().unique(),
     slug: text('slug').notNull(),
     title: text('title').notNull(),
+    description: text('description'),
     minRoleRank: integer('min_role_rank').default(10).notNull(),
     status: text('status').default('published').notNull(),
     metadata: jsonb('metadata').$type<CourseMetadata>(),
@@ -224,6 +225,7 @@ export const modules = pgTable(
       .notNull()
       .references(() => courses.id, { onDelete: 'cascade' }),
     title: text('title').notNull(),
+    description: text('description'),
     position: integer('position').default(0).notNull(),
     ...timestamps,
   },
@@ -239,6 +241,8 @@ export const lessons = pgTable(
       .notNull()
       .references(() => modules.id, { onDelete: 'cascade' }),
     title: text('title').notNull(),
+    description: text('description'),
+    durationSeconds: integer('duration_seconds').default(0).notNull(),
     practicePrompt: text('practice_prompt'),
     videoProviderId: text('video_provider_id'),
     attachmentKey: text('attachment_key'),
@@ -247,6 +251,69 @@ export const lessons = pgTable(
     ...timestamps,
   },
   (table) => [index('lessons_module_id_idx').on(table.moduleId)],
+);
+
+export const lessonProgress = pgTable(
+  'lesson_progress',
+  {
+    id: bigint('id', { mode: 'number' }).generatedAlwaysAsIdentity().primaryKey(),
+    publicId: uuid('public_id').defaultRandom().notNull().unique(),
+    userId: bigint('user_id', { mode: 'number' })
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    lessonId: bigint('lesson_id', { mode: 'number' })
+      .notNull()
+      .references(() => lessons.id, { onDelete: 'cascade' }),
+    watchedSeconds: integer('watched_seconds').default(0).notNull(),
+    isCompleted: boolean('is_completed').default(false).notNull(),
+    completedAt: timestamp('completed_at', { withTimezone: true }),
+    ...timestamps,
+  },
+  (table) => [
+    uniqueIndex('lesson_progress_user_lesson_active_idx')
+      .on(table.userId, table.lessonId)
+      .where(sql`${table.deletedAt} IS NULL`),
+  ],
+);
+
+export const attachments = pgTable('attachments', {
+  id: bigint('id', { mode: 'number' }).generatedAlwaysAsIdentity().primaryKey(),
+  publicId: uuid('public_id').defaultRandom().notNull().unique(),
+  bucket: text('bucket').notNull(),
+  objectKey: text('object_key').notNull(),
+  fileName: text('file_name').notNull(),
+  mimeType: text('mime_type').notNull(),
+  sizeBytes: bigint('size_bytes', { mode: 'number' }),
+  uploadedBy: bigint('uploaded_by', { mode: 'number' }).references(() => users.id, {
+    onDelete: 'set null',
+  }),
+  ...timestamps,
+});
+
+export const courseAttachments = pgTable(
+  'course_attachments',
+  {
+    id: bigint('id', { mode: 'number' }).generatedAlwaysAsIdentity().primaryKey(),
+    attachmentId: bigint('attachment_id', { mode: 'number' })
+      .notNull()
+      .references(() => attachments.id, { onDelete: 'cascade' }),
+    courseId: bigint('course_id', { mode: 'number' }).references(() => courses.id, {
+      onDelete: 'cascade',
+    }),
+    moduleId: bigint('module_id', { mode: 'number' }).references(() => modules.id, {
+      onDelete: 'cascade',
+    }),
+    lessonId: bigint('lesson_id', { mode: 'number' }).references(() => lessons.id, {
+      onDelete: 'cascade',
+    }),
+    title: text('title'),
+    position: integer('position').default(0).notNull(),
+    ...timestamps,
+  },
+  (table) => [
+    index('course_attachments_course_id_idx').on(table.courseId),
+    index('course_attachments_lesson_id_idx').on(table.lessonId),
+  ],
 );
 
 export const enrollments = pgTable(

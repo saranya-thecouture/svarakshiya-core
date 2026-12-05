@@ -2,8 +2,11 @@ import { and, eq, isNull } from 'drizzle-orm';
 import { db, pool } from './index.js';
 import {
   apiPermissions,
+  attachments,
   channels,
+  courseAttachments,
   courses,
+  lessons,
   modules,
   permissions,
   posts,
@@ -59,6 +62,24 @@ const SEED_API_PERMISSIONS = [
   {
     method: 'GET',
     routePattern: '/api/v1/courses',
+    isPublic: false,
+    permissionKey: 'courses:read',
+  },
+  {
+    method: 'GET',
+    routePattern: '/api/v1/courses/:courseId',
+    isPublic: false,
+    permissionKey: 'courses:read',
+  },
+  {
+    method: 'POST',
+    routePattern: '/api/v1/courses/:courseId/lessons/:lessonId/progress',
+    isPublic: false,
+    permissionKey: 'courses:read',
+  },
+  {
+    method: 'GET',
+    routePattern: '/api/v1/attachments/:attachmentId/url',
     isPublic: false,
     permissionKey: 'courses:read',
   },
@@ -385,8 +406,9 @@ async function seed(): Promise<void> {
   }
 
   for (const c of SEED_COURSES) {
+    const defaultCourseDesc = `${c.title} — ${c.metadata.structure}. Follow step-by-step pattern drafting lessons, download printable guides, and track your progress module by module.`;
     let [courseRow] = await db
-      .select({ id: courses.id })
+      .select({ id: courses.id, description: courses.description })
       .from(courses)
       .where(and(eq(courses.slug, c.slug), isNull(courses.deletedAt)))
       .limit(1);
@@ -397,20 +419,97 @@ async function seed(): Promise<void> {
         .values({
           slug: c.slug,
           title: c.title,
+          description: defaultCourseDesc,
           minRoleRank: c.minRoleRank,
           status: 'published',
           metadata: c.metadata,
         })
-        .returning({ id: courses.id });
+        .returning({ id: courses.id, description: courses.description });
       courseRow = inserted;
+    } else if (!courseRow.description) {
+      await db
+        .update(courses)
+        .set({ description: defaultCourseDesc })
+        .where(eq(courses.id, courseRow.id));
+    }
 
-      if (courseRow) {
-        for (const [idx, modTitle] of c.modules.entries()) {
-          await db.insert(modules).values({
+    if (!courseRow) continue;
+
+    for (const [idx, modTitle] of c.modules.entries()) {
+      const defaultModDesc = `Module ${idx + 1} covering ${modTitle.toLowerCase()}.`;
+      let [modRow] = await db
+        .select({ id: modules.id, description: modules.description })
+        .from(modules)
+        .where(
+          and(
+            eq(modules.courseId, courseRow.id),
+            eq(modules.title, modTitle),
+            isNull(modules.deletedAt),
+          ),
+        )
+        .limit(1);
+
+      if (!modRow) {
+        const [insertedMod] = await db
+          .insert(modules)
+          .values({
             courseId: courseRow.id,
             title: modTitle,
+            description: defaultModDesc,
             position: idx + 1,
-          });
+          })
+          .returning({ id: modules.id, description: modules.description });
+        modRow = insertedMod;
+      } else if (!modRow.description) {
+        await db
+          .update(modules)
+          .set({ description: defaultModDesc })
+          .where(eq(modules.id, modRow.id));
+      }
+
+      if (!modRow) continue;
+
+      const existingLessons = await db
+        .select({ id: lessons.id })
+        .from(lessons)
+        .where(and(eq(lessons.moduleId, modRow.id), isNull(lessons.deletedAt)))
+        .limit(1);
+
+      if (existingLessons.length === 0) {
+        const [lessonRow] = await db
+          .insert(lessons)
+          .values({
+            moduleId: modRow.id,
+            title: `${modTitle} — Walkthrough`,
+            description: `Detailed drafting demonstration and fit notes for ${modTitle}. Keep your measuring tape, brown pattern paper, and French curve ready.`,
+            durationSeconds: 18 * 60 + idx * 7 * 60 + 25,
+            isFreePreview: idx === 0,
+            position: 1,
+          })
+          .returning({ id: lessons.id });
+
+        if (lessonRow && idx === 0) {
+          const [attRow] = await db
+            .insert(attachments)
+            .values({
+              bucket: 'svarakshiya-assets',
+              objectKey: `courses/${c.slug}/module-1-guide.pdf`,
+              fileName: `${c.slug}-drafting-guide.pdf`,
+              mimeType: 'application/pdf',
+              uploadedBy: mentorUser?.id ?? null,
+            })
+            .returning({ id: attachments.id });
+
+          if (attRow) {
+            await db.insert(courseAttachments).values({
+              attachmentId: attRow.id,
+              courseId: courseRow.id,
+              moduleId: modRow.id,
+              lessonId: lessonRow.id,
+              title: `${modTitle} Reference Chart (PDF)`,
+              position: 1,
+            });
+          }
         }
       }
     }

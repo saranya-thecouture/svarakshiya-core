@@ -1,10 +1,20 @@
-import { and, asc, eq, inArray, isNull, lte } from 'drizzle-orm';
+import { and, asc, eq, inArray, isNull } from 'drizzle-orm';
 import type { FastifyInstance } from 'fastify';
 import type { ZodTypeProvider } from 'fastify-type-provider-zod';
 import { z } from 'zod';
 import { db } from '../../db/index.js';
-import { courses, enrollments, modules } from '../../db/schema.js';
+import {
+  attachments,
+  courseAttachments,
+  courses,
+  enrollments,
+  lessonProgress,
+  lessons,
+  modules,
+} from '../../db/schema.js';
 import { AppError } from '../../lib/errors.js';
+
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 const courseItemSchema = z.object({
   id: z.string().uuid(),
@@ -25,6 +35,52 @@ const courseItemSchema = z.object({
   price: z.string().optional(),
   mentor: z.string().optional(),
   update: z.object({ tag: z.string().optional(), text: z.string() }).optional(),
+});
+
+const resourceSchema = z.object({
+  id: z.string().uuid(),
+  title: z.string(),
+  fileName: z.string(),
+  mimeType: z.string(),
+});
+
+const lessonDetailSchema = z.object({
+  id: z.string().uuid(),
+  title: z.string(),
+  description: z.string().nullable(),
+  durationSeconds: z.number().int(),
+  practicePrompt: z.string().nullable(),
+  videoProviderId: z.string().nullable(),
+  isFreePreview: z.boolean(),
+  position: z.number().int(),
+  watchedSeconds: z.number().int(),
+  isCompleted: z.boolean(),
+  resources: z.array(resourceSchema),
+});
+
+const moduleDetailSchema = z.object({
+  id: z.string().uuid(),
+  title: z.string(),
+  description: z.string().nullable(),
+  position: z.number().int(),
+  lessons: z.array(lessonDetailSchema),
+});
+
+const courseDetailSchema = z.object({
+  id: z.string().uuid(),
+  slug: z.string(),
+  title: z.string(),
+  description: z.string().nullable(),
+  minRoleRank: z.number().int(),
+  progressPercent: z.number().int(),
+  totalLessons: z.number().int(),
+  completedLessons: z.number().int(),
+  totalDurationSeconds: z.number().int(),
+  art: z.enum(['kurti', 'vault', 'blouse', 'sleeve', 'tape', 'boutique', 'collar']),
+  mentor: z.string().optional(),
+  badge: z.string().optional(),
+  modules: z.array(moduleDetailSchema),
+  resources: z.array(resourceSchema),
 });
 
 export async function coursesRoutes(app: FastifyInstance): Promise<void> {
@@ -54,13 +110,7 @@ export async function coursesRoutes(app: FastifyInstance): Promise<void> {
       const courseRows = await db
         .select()
         .from(courses)
-        .where(
-          and(
-            eq(courses.status, 'published'),
-            lte(courses.minRoleRank, maxRank),
-            isNull(courses.deletedAt),
-          ),
-        )
+        .where(and(eq(courses.status, 'published'), isNull(courses.deletedAt)))
         .orderBy(asc(courses.minRoleRank), asc(courses.id));
 
       if (courseRows.length === 0) {
@@ -100,9 +150,12 @@ export async function coursesRoutes(app: FastifyInstance): Promise<void> {
 
       const items = courseRows.map((c) => {
         const meta = c.metadata;
+        const isLocked = c.minRoleRank > maxRank;
         const enr = enrollmentByCourse.get(c.id);
-        let uiStatus: 'available' | 'in-progress' | 'completed' | 'expired' = 'available';
-        if (enr?.status === 'completed') uiStatus = 'completed';
+        let uiStatus: 'available' | 'in-progress' | 'completed' | 'expired' | 'locked' =
+          'available';
+        if (isLocked) uiStatus = 'locked';
+        else if (enr?.status === 'completed') uiStatus = 'completed';
         else if (enr?.status === 'expired') uiStatus = 'expired';
         else if (enr && enr.progressPercent > 0) uiStatus = 'in-progress';
 
@@ -112,13 +165,21 @@ export async function coursesRoutes(app: FastifyInstance): Promise<void> {
           title: c.title,
           minRoleRank: c.minRoleRank,
           status: uiStatus,
-          progress: enr?.progressPercent,
+          progress: isLocked ? undefined : enr?.progressPercent,
           structure: meta?.structure ?? '',
           modules: modulesByCourse.get(c.id) ?? [],
           duration: meta?.duration ?? '1 - 3 hours (Live Masterclass)',
           program: meta?.program ?? 'Pattern Drafting Foundation Bundle [Demo]',
-          cta: uiStatus === 'in-progress' ? 'Continue' : (meta?.cta ?? 'Start Learning'),
-          action: uiStatus === 'in-progress' ? ('continue' as const) : (meta?.action ?? 'start'),
+          cta: isLocked
+            ? 'Unlock Course'
+            : uiStatus === 'in-progress'
+              ? 'Continue'
+              : (meta?.cta ?? 'Start Learning'),
+          action: isLocked
+            ? ('unlock' as const)
+            : uiStatus === 'in-progress'
+              ? ('continue' as const)
+              : (meta?.action ?? 'start'),
           art: meta?.art ?? 'kurti',
           badge: meta?.badge,
           isNew: meta?.isNew,
@@ -129,6 +190,340 @@ export async function coursesRoutes(app: FastifyInstance): Promise<void> {
       });
 
       return { courses: items, maxRank };
+    },
+  );
+
+  typed.get(
+    '/:courseId',
+    {
+      schema: {
+        tags: ['Courses'],
+        summary: 'Get course overview, modules, lessons, resources, and per-lesson progress',
+        security: [{ bearerAuth: [] }],
+        params: z.object({
+          courseId: z.string().min(1),
+        }),
+        response: {
+          200: courseDetailSchema,
+        },
+      },
+    },
+    async (request) => {
+      if (!request.authUser) {
+        throw new AppError(401, 'UNAUTHORIZED', 'Authentication required');
+      }
+
+      const { userId, maxRank } = request.authUser;
+      const { courseId } = request.params;
+      const whereKey = UUID_RE.test(courseId)
+        ? eq(courses.publicId, courseId)
+        : eq(courses.slug, courseId);
+
+      const [courseRow] = await db
+        .select()
+        .from(courses)
+        .where(and(whereKey, eq(courses.status, 'published'), isNull(courses.deletedAt)))
+        .limit(1);
+
+      if (!courseRow) {
+        throw new AppError(404, 'NOT_FOUND', 'Course not found');
+      }
+
+      if (courseRow.minRoleRank > maxRank) {
+        throw new AppError(403, 'FORBIDDEN', 'Your current tier cannot access this course');
+      }
+
+      const moduleRows = await db
+        .select()
+        .from(modules)
+        .where(and(eq(modules.courseId, courseRow.id), isNull(modules.deletedAt)))
+        .orderBy(asc(modules.position), asc(modules.id));
+
+      const moduleIds = moduleRows.map((m) => m.id);
+      const lessonRows =
+        moduleIds.length > 0
+          ? await db
+              .select()
+              .from(lessons)
+              .where(and(inArray(lessons.moduleId, moduleIds), isNull(lessons.deletedAt)))
+              .orderBy(asc(lessons.position), asc(lessons.id))
+          : [];
+
+      const lessonIds = lessonRows.map((l) => l.id);
+      const [progressRows, attachmentRows] = await Promise.all([
+        lessonIds.length > 0
+          ? db
+              .select()
+              .from(lessonProgress)
+              .where(
+                and(
+                  eq(lessonProgress.userId, userId),
+                  inArray(lessonProgress.lessonId, lessonIds),
+                  isNull(lessonProgress.deletedAt),
+                ),
+              )
+          : Promise.resolve([]),
+        db
+          .select({
+            courseAttachment: courseAttachments,
+            attachment: attachments,
+          })
+          .from(courseAttachments)
+          .innerJoin(attachments, eq(courseAttachments.attachmentId, attachments.id))
+          .where(
+            and(
+              eq(courseAttachments.courseId, courseRow.id),
+              isNull(courseAttachments.deletedAt),
+              isNull(attachments.deletedAt),
+            ),
+          )
+          .orderBy(asc(courseAttachments.position), asc(courseAttachments.id)),
+      ]);
+
+      const progressByLesson = new Map(progressRows.map((p) => [p.lessonId, p]));
+      const resourcesByLesson = new Map<number, z.infer<typeof resourceSchema>[]>();
+      const courseResources: z.infer<typeof resourceSchema>[] = [];
+
+      for (const { courseAttachment, attachment } of attachmentRows) {
+        const resItem = {
+          id: attachment.publicId,
+          title: courseAttachment.title ?? attachment.fileName,
+          fileName: attachment.fileName,
+          mimeType: attachment.mimeType,
+        };
+        if (courseAttachment.lessonId) {
+          const list = resourcesByLesson.get(courseAttachment.lessonId) ?? [];
+          list.push(resItem);
+          resourcesByLesson.set(courseAttachment.lessonId, list);
+        } else {
+          courseResources.push(resItem);
+        }
+      }
+
+      const lessonsByModule = new Map<number, z.infer<typeof lessonDetailSchema>[]>();
+      let totalLessons = 0;
+      let completedLessons = 0;
+      let totalDurationSeconds = 0;
+
+      for (const l of lessonRows) {
+        const prog = progressByLesson.get(l.id);
+        const isCompleted = prog?.isCompleted ?? false;
+        totalLessons += 1;
+        if (isCompleted) completedLessons += 1;
+        totalDurationSeconds += l.durationSeconds;
+
+        const list = lessonsByModule.get(l.moduleId) ?? [];
+        list.push({
+          id: l.publicId,
+          title: l.title,
+          description: l.description,
+          durationSeconds: l.durationSeconds,
+          practicePrompt: l.practicePrompt,
+          videoProviderId: l.videoProviderId,
+          isFreePreview: l.isFreePreview,
+          position: l.position,
+          watchedSeconds: prog?.watchedSeconds ?? 0,
+          isCompleted,
+          resources: resourcesByLesson.get(l.id) ?? [],
+        });
+        lessonsByModule.set(l.moduleId, list);
+      }
+
+      const progressPercent =
+        totalLessons > 0 ? Math.round((completedLessons / totalLessons) * 100) : 0;
+
+      return {
+        id: courseRow.publicId,
+        slug: courseRow.slug,
+        title: courseRow.title,
+        description: courseRow.description,
+        minRoleRank: courseRow.minRoleRank,
+        progressPercent,
+        totalLessons,
+        completedLessons,
+        totalDurationSeconds,
+        art: courseRow.metadata?.art ?? 'kurti',
+        mentor: courseRow.metadata?.mentor,
+        badge: courseRow.metadata?.badge,
+        modules: moduleRows.map((m) => ({
+          id: m.publicId,
+          title: m.title,
+          description: m.description,
+          position: m.position,
+          lessons: lessonsByModule.get(m.id) ?? [],
+        })),
+        resources: courseResources,
+      };
+    },
+  );
+
+  typed.post(
+    '/:courseId/lessons/:lessonId/progress',
+    {
+      schema: {
+        tags: ['Courses'],
+        summary: 'Update watched seconds or completion status for a lesson',
+        security: [{ bearerAuth: [] }],
+        params: z.object({
+          courseId: z.string().min(1),
+          lessonId: z.string().uuid(),
+        }),
+        body: z.object({
+          watchedSeconds: z.number().int().min(0).optional(),
+          isCompleted: z.boolean().optional(),
+        }),
+        response: {
+          200: z.object({
+            lessonId: z.string().uuid(),
+            watchedSeconds: z.number().int(),
+            isCompleted: z.boolean(),
+            progressPercent: z.number().int(),
+          }),
+        },
+      },
+    },
+    async (request) => {
+      if (!request.authUser) {
+        throw new AppError(401, 'UNAUTHORIZED', 'Authentication required');
+      }
+
+      const { userId, maxRank } = request.authUser;
+      const { courseId, lessonId } = request.params;
+      const whereKey = UUID_RE.test(courseId)
+        ? eq(courses.publicId, courseId)
+        : eq(courses.slug, courseId);
+
+      const [courseRow] = await db
+        .select()
+        .from(courses)
+        .where(and(whereKey, eq(courses.status, 'published'), isNull(courses.deletedAt)))
+        .limit(1);
+
+      if (!courseRow) {
+        throw new AppError(404, 'NOT_FOUND', 'Course not found');
+      }
+
+      if (courseRow.minRoleRank > maxRank) {
+        throw new AppError(403, 'FORBIDDEN', 'Your current tier cannot access this course');
+      }
+
+      const [lessonRow] = await db
+        .select({ lesson: lessons })
+        .from(lessons)
+        .innerJoin(modules, eq(lessons.moduleId, modules.id))
+        .where(
+          and(
+            eq(lessons.publicId, lessonId),
+            eq(modules.courseId, courseRow.id),
+            isNull(lessons.deletedAt),
+            isNull(modules.deletedAt),
+          ),
+        )
+        .limit(1);
+
+      if (!lessonRow) {
+        throw new AppError(404, 'NOT_FOUND', 'Lesson not found in this course');
+      }
+
+      const [existing] = await db
+        .select()
+        .from(lessonProgress)
+        .where(
+          and(
+            eq(lessonProgress.userId, userId),
+            eq(lessonProgress.lessonId, lessonRow.lesson.id),
+            isNull(lessonProgress.deletedAt),
+          ),
+        )
+        .limit(1);
+
+      const nextWatched = request.body.watchedSeconds ?? existing?.watchedSeconds ?? 0;
+      const nextCompleted = request.body.isCompleted ?? existing?.isCompleted ?? false;
+      const completedAt = nextCompleted ? (existing?.completedAt ?? new Date()) : null;
+
+      if (existing) {
+        await db
+          .update(lessonProgress)
+          .set({
+            watchedSeconds: nextWatched,
+            isCompleted: nextCompleted,
+            completedAt,
+          })
+          .where(eq(lessonProgress.id, existing.id));
+      } else {
+        await db.insert(lessonProgress).values({
+          userId,
+          lessonId: lessonRow.lesson.id,
+          watchedSeconds: nextWatched,
+          isCompleted: nextCompleted,
+          completedAt,
+        });
+      }
+
+      const allCourseLessons = await db
+        .select({ id: lessons.id })
+        .from(lessons)
+        .innerJoin(modules, eq(lessons.moduleId, modules.id))
+        .where(
+          and(
+            eq(modules.courseId, courseRow.id),
+            isNull(lessons.deletedAt),
+            isNull(modules.deletedAt),
+          ),
+        );
+
+      const allIds = allCourseLessons.map((l) => l.id);
+      const completedRows =
+        allIds.length > 0
+          ? await db
+              .select({ id: lessonProgress.id })
+              .from(lessonProgress)
+              .where(
+                and(
+                  eq(lessonProgress.userId, userId),
+                  inArray(lessonProgress.lessonId, allIds),
+                  eq(lessonProgress.isCompleted, true),
+                  isNull(lessonProgress.deletedAt),
+                ),
+              )
+          : [];
+
+      const progressPercent =
+        allIds.length > 0 ? Math.round((completedRows.length / allIds.length) * 100) : 0;
+
+      const [existingEnrollment] = await db
+        .select()
+        .from(enrollments)
+        .where(
+          and(
+            eq(enrollments.userId, userId),
+            eq(enrollments.courseId, courseRow.id),
+            isNull(enrollments.deletedAt),
+          ),
+        )
+        .limit(1);
+
+      const enrollmentStatus = progressPercent === 100 ? 'completed' : 'active';
+      if (existingEnrollment) {
+        await db
+          .update(enrollments)
+          .set({ progressPercent, status: enrollmentStatus })
+          .where(eq(enrollments.id, existingEnrollment.id));
+      } else {
+        await db.insert(enrollments).values({
+          userId,
+          courseId: courseRow.id,
+          progressPercent,
+          status: enrollmentStatus,
+        });
+      }
+
+      return {
+        lessonId,
+        watchedSeconds: nextWatched,
+        isCompleted: nextCompleted,
+        progressPercent,
+      };
     },
   );
 }
