@@ -26,6 +26,7 @@ services:
       TZ: UTC
       MINIO_ROOT_USER: ${S3_ACCESS_KEY:-minioadmin}
       MINIO_ROOT_PASSWORD: ${S3_SECRET_KEY:-minioadmin}
+      MINIO_API_CORS_ALLOW_ORIGIN: ${CORS_ORIGIN:-*}
     command: /mnt
     ports:
       - '9000:9000'

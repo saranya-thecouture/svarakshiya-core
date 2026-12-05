@@ -1,5 +1,10 @@
 import https from 'node:https';
-import { CreateBucketCommand, HeadBucketCommand, S3Client } from '@aws-sdk/client-s3';
+import {
+  CreateBucketCommand,
+  HeadBucketCommand,
+  PutBucketCorsCommand,
+  S3Client,
+} from '@aws-sdk/client-s3';
 import { NodeHttpHandler } from '@smithy/node-http-handler';
 import { env } from '../config/env.js';
 
@@ -37,8 +42,33 @@ export async function ensureBucketExists(): Promise<void> {
 
     if (statusCode === 404 || statusCode === 400 || statusCode === undefined) {
       await s3Client.send(new CreateBucketCommand({ Bucket: env.S3_BUCKET }));
-      return;
+    } else {
+      throw error;
     }
-    throw error;
+  }
+
+  const allowedOrigins = env.CORS_ORIGIN.split(',')
+    .map((o) => o.trim())
+    .filter(Boolean);
+
+  try {
+    await s3Client.send(
+      new PutBucketCorsCommand({
+        Bucket: env.S3_BUCKET,
+        CORSConfiguration: {
+          CORSRules: [
+            {
+              AllowedOrigins: allowedOrigins.length > 0 ? allowedOrigins : ['*'],
+              AllowedMethods: ['GET', 'PUT', 'POST', 'HEAD'],
+              AllowedHeaders: ['*'],
+              ExposeHeaders: ['ETag'],
+              MaxAgeSeconds: 3600,
+            },
+          ],
+        },
+      }),
+    );
+  } catch {
+    // Some S3 providers (e.g., certain managed buckets) manage CORS externally
   }
 }

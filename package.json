@@ -58,6 +58,7 @@
     "@fastify/helmet": "^13.2.0",
     "@fastify/swagger": "^9.9.5",
     "@fastify/swagger-ui": "^6.1.5",
+    "@fastify/websocket": "^11.3.8",
     "@smithy/node-http-handler": "^4.14.2",
     "bcryptjs": "^3.0.3",
     "dotenv": "^18.0.10",
