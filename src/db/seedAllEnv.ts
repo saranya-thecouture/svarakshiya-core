@@ -1,5 +1,5 @@
 import { and, eq, isNull } from 'drizzle-orm';
-import { db, pool } from './index.js';
+import { db, pool } from './seedDb.js';
 import { apiPermissions, permissions, rolePermissions, roles } from './schema.js';
 
 const ALL_ENV_ROLES = [
