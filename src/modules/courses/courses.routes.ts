@@ -13,7 +13,14 @@ import {
 } from '../../db/schema.js';
 import { AppError } from '../../lib/errors.js';
 import { requireAuth } from '../../lib/rbac.js';
-import { getLessonPlayback, initLessonVideoUpload } from '../../lib/video-stream.js';
+import {
+  getLessonPlayback,
+  getLocalHlsManifest,
+  getVideoStreamProvider,
+  initLessonVideoUpload,
+  transcodeLocalVideoToHls,
+  verifyLocalHlsSignature,
+} from '../../lib/video-stream.js';
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -85,7 +92,12 @@ const courseDetailSchema = z.object({
 });
 
 export async function coursesRoutes(app: FastifyInstance): Promise<void> {
-  app.addHook('preHandler', requireAuth);
+  app.addHook('preHandler', async (request, reply) => {
+    if (request.routeOptions.url === '/api/v1/courses/local-hls/:lessonId/:file') {
+      return;
+    }
+    return requireAuth(request, reply);
+  });
   const typed = app.withTypeProvider<ZodTypeProvider>();
 
   typed.get(
@@ -583,6 +595,7 @@ export async function coursesRoutes(app: FastifyInstance): Promise<void> {
       const [lessonRow] = await db
         .select({
           id: lessons.id,
+          publicId: lessons.publicId,
           videoProviderId: lessons.videoProviderId,
           isFreePreview: lessons.isFreePreview,
         })
@@ -602,7 +615,11 @@ export async function coursesRoutes(app: FastifyInstance): Promise<void> {
         throw new AppError(404, 'NOT_FOUND', 'Lesson not found');
       }
 
-      const playback = await getLessonPlayback(lessonRow.videoProviderId);
+      const apiBaseUrl = `${request.protocol}://${request.headers.host ?? 'localhost:4000'}`;
+      const playback = await getLessonPlayback(lessonRow.videoProviderId, {
+        lessonPublicId: lessonRow.publicId,
+        apiBaseUrl,
+      });
       if (!playback) {
         return {
           provider: null,
@@ -687,12 +704,142 @@ export async function coursesRoutes(app: FastifyInstance): Promise<void> {
         contentType: request.body.contentType,
       });
 
+      return init;
+    },
+  );
+
+  typed.post(
+    '/:courseId/lessons/:lessonId/video-confirm',
+    {
+      schema: {
+        tags: ['Courses'],
+        summary: 'Confirm completed lesson video upload and transcode to HLS in local mode',
+        security: [{ bearerAuth: [] }],
+        params: z.object({
+          courseId: z.string().min(1),
+          lessonId: z.string().uuid(),
+        }),
+        body: z.object({
+          videoProviderId: z.string().min(1).max(500),
+        }),
+        response: {
+          200: z.object({
+            videoProviderId: z.string(),
+            streamType: z.enum(['hls', 'mp4']),
+          }),
+        },
+      },
+    },
+    async (request) => {
+      if (!request.authUser) {
+        throw new AppError(401, 'UNAUTHORIZED', 'Authentication required');
+      }
+
+      const { courseId, lessonId } = request.params;
+      const whereKey = UUID_RE.test(courseId)
+        ? eq(courses.publicId, courseId)
+        : eq(courses.slug, courseId);
+
+      const [courseRow] = await db
+        .select({ id: courses.id })
+        .from(courses)
+        .where(and(whereKey, isNull(courses.deletedAt)))
+        .limit(1);
+
+      if (!courseRow) {
+        throw new AppError(404, 'NOT_FOUND', 'Course not found');
+      }
+
+      const [lessonRow] = await db
+        .select({ id: lessons.id, publicId: lessons.publicId })
+        .from(lessons)
+        .innerJoin(modules, eq(lessons.moduleId, modules.id))
+        .where(
+          and(
+            eq(lessons.publicId, lessonId),
+            eq(modules.courseId, courseRow.id),
+            isNull(lessons.deletedAt),
+            isNull(modules.deletedAt),
+          ),
+        )
+        .limit(1);
+
+      if (!lessonRow) {
+        throw new AppError(404, 'NOT_FOUND', 'Lesson not found');
+      }
+
+      const initialVideoProviderId = request.body.videoProviderId;
       await db
         .update(lessons)
-        .set({ videoProviderId: init.videoProviderId })
+        .set({ videoProviderId: initialVideoProviderId })
         .where(eq(lessons.id, lessonRow.id));
 
-      return init;
+      if (
+        getVideoStreamProvider() === 'local' &&
+        !initialVideoProviderId.toLowerCase().endsWith('.m3u8')
+      ) {
+        void transcodeLocalVideoToHls({
+          lessonPublicId: lessonRow.publicId,
+          sourceKey: initialVideoProviderId,
+        })
+          .then(async (hlsKey) => {
+            if (hlsKey !== initialVideoProviderId) {
+              await db
+                .update(lessons)
+                .set({ videoProviderId: hlsKey })
+                .where(eq(lessons.id, lessonRow.id));
+            }
+          })
+          .catch((err) => {
+            request.log.warn({ err }, 'Background local HLS transcode failed');
+          });
+      }
+
+      const streamType: 'hls' | 'mp4' =
+        getVideoStreamProvider() === 'bunny' ||
+        initialVideoProviderId.toLowerCase().endsWith('.m3u8')
+          ? 'hls'
+          : 'mp4';
+
+      return {
+        videoProviderId: initialVideoProviderId,
+        streamType,
+      };
+    },
+  );
+
+  typed.get(
+    '/local-hls/:lessonId/:file',
+    {
+      schema: {
+        tags: ['Courses'],
+        summary: 'Serve HMAC-signed local HLS playlist with presigned MinIO segment URLs',
+        params: z.object({
+          lessonId: z.string().uuid(),
+          file: z.string().min(1),
+        }),
+        querystring: z.object({
+          exp: z.coerce.number().int(),
+          sig: z.string().min(1),
+        }),
+      },
+    },
+    async (request, reply) => {
+      const { lessonId, file } = request.params;
+      const { exp, sig } = request.query;
+
+      if (!verifyLocalHlsSignature(lessonId, file, exp, sig)) {
+        throw new AppError(403, 'FORBIDDEN', 'Invalid or expired HLS signature');
+      }
+
+      const apiBaseUrl = `${request.protocol}://${request.headers.host ?? 'localhost:4000'}`;
+      const manifest = await getLocalHlsManifest({
+        lessonPublicId: lessonId,
+        file,
+        apiBaseUrl,
+      });
+
+      return reply.type('application/vnd.apple.mpegurl').send(manifest);
     },
   );
 }

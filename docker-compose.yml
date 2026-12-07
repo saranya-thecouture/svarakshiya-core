@@ -39,6 +39,14 @@ services:
       timeout: 5s
       retries: 5
 
+  ffmpeg:
+    image: jrottenberg/ffmpeg:6.1-alpine
+    container_name: svarakshiya-ffmpeg
+    restart: unless-stopped
+    entrypoint: ['sleep', 'infinity']
+    volumes:
+      - ./.tmp-transcode:/work
+
 volumes:
   svarakshiya_postgres_data:
   svarakshiya_minio_data:
