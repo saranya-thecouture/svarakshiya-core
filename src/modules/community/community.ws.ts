@@ -36,6 +36,16 @@ export type CommunityWsEvent =
       likesCount: number;
       actorUserId: string;
       liked: boolean;
+    }
+  | {
+      type: 'dm:created';
+      threadId: string;
+      senderUserId: string;
+      message: unknown;
+    }
+  | {
+      type: 'notification:created';
+      notification: unknown;
     };
 
 const clients = new Set<ConnectedClient>();
@@ -104,6 +114,24 @@ export function broadcastCommunityEvent(gates: ChannelAccessGate[], event: Commu
       client.socket.send(JSON.stringify(scopedEvent));
     } catch {
       // Ignore transient socket send failures; close handler cleans up disconnected clients
+    }
+  }
+}
+
+/**
+ * Broadcasts a private event (such as a DM) only to specific connected user IDs.
+ */
+export function broadcastToUsers(userIds: number[], event: CommunityWsEvent): void {
+  if (clients.size === 0 || userIds.length === 0) return;
+  const targets = new Set(userIds);
+  const payload = JSON.stringify(event);
+
+  for (const client of clients) {
+    if (client.socket.readyState !== 1 || !targets.has(client.userId)) continue;
+    try {
+      client.socket.send(payload);
+    } catch {
+      // Ignore transient socket send failures
     }
   }
 }

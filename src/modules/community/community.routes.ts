@@ -31,6 +31,7 @@ import {
   registerCommunityWebsocket,
   type ChannelAccessGate,
 } from './community.ws.js';
+import { createAndBroadcastNotifications } from '../notifications/notifications.service.js';
 
 const channelSchema = z.object({
   id: z.string().uuid(),
@@ -219,6 +220,7 @@ async function loadPostAccessContext(postPublicId: string, maxRank: number) {
 
   return {
     post: postRow.post,
+    primaryChannelPublicId: primary.channel.publicId,
     channelPolicy,
     effectiveReactions,
     allGates,
@@ -1039,6 +1041,7 @@ export async function communityRoutes(app: FastifyInstance): Promise<void> {
 
       let targetType: 'post' | 'comment' = 'post';
       let targetId = ctx.post.id;
+      let parentAuthorId: number | null = null;
 
       if (request.body.parentCommentId) {
         const [parentComment] = await db
@@ -1053,6 +1056,7 @@ export async function communityRoutes(app: FastifyInstance): Promise<void> {
         }
         targetType = 'comment';
         targetId = parentComment.id;
+        parentAuthorId = parentComment.authorId;
       }
 
       const [inserted] = await db
@@ -1109,6 +1113,26 @@ export async function communityRoutes(app: FastifyInstance): Promise<void> {
         comment: commentPayload,
       });
 
+      const notifyUserIds = new Set<number>();
+      if (ctx.post.authorId !== request.authUser.userId) {
+        notifyUserIds.add(ctx.post.authorId);
+      }
+      if (parentAuthorId && parentAuthorId !== request.authUser.userId) {
+        notifyUserIds.add(parentAuthorId);
+      }
+      await createAndBroadcastNotifications(
+        Array.from(notifyUserIds).map((uid) => ({
+          userId: uid,
+          type: parentAuthorId && uid === parentAuthorId ? 'reply' : 'comment',
+          title:
+            parentAuthorId && uid === parentAuthorId
+              ? `${commentPayload.author.name} replied to your comment`
+              : `${commentPayload.author.name} commented on your post`,
+          body: request.body.body.slice(0, 120),
+          linkPath: `/community?channel=${ctx.primaryChannelPublicId}`,
+        })),
+      );
+
       return reply.code(201).send({
         comment: commentPayload,
         commentsCount: ctx.effectiveReactions.showCommentCount
@@ -1152,6 +1176,18 @@ export async function communityRoutes(app: FastifyInstance): Promise<void> {
         ctx.post.publicId,
         ctx.allGates,
       );
+
+      if (result.liked && ctx.post.authorId !== request.authUser.userId) {
+        await createAndBroadcastNotifications([
+          {
+            userId: ctx.post.authorId,
+            type: 'like',
+            title: `${request.authUser.username} liked your post`,
+            body: ctx.post.title || ctx.post.body.slice(0, 100),
+            linkPath: `/community?channel=${ctx.primaryChannelPublicId}`,
+          },
+        ]);
+      }
 
       return {
         liked: result.liked,

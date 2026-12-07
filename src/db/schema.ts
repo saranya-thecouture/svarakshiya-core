@@ -510,3 +510,79 @@ export const likes = pgTable(
     index('likes_target_idx').on(table.targetType, table.targetId),
   ],
 );
+
+export const conversations = pgTable(
+  'conversations',
+  {
+    id: bigint('id', { mode: 'number' }).generatedAlwaysAsIdentity().primaryKey(),
+    publicId: uuid('public_id').defaultRandom().notNull().unique(),
+    kind: text('kind').default('direct').notNull(),
+    title: text('title'),
+    courseId: bigint('course_id', { mode: 'number' }).references(() => courses.id, {
+      onDelete: 'set null',
+    }),
+    lastMessageAt: timestamp('last_message_at', { withTimezone: true }),
+    lastMessagePreview: text('last_message_preview'),
+    ...timestamps,
+  },
+  (table) => [index('conversations_last_message_at_idx').on(table.lastMessageAt)],
+);
+
+export const conversationParticipants = pgTable(
+  'conversation_participants',
+  {
+    id: bigint('id', { mode: 'number' }).generatedAlwaysAsIdentity().primaryKey(),
+    conversationId: bigint('conversation_id', { mode: 'number' })
+      .notNull()
+      .references(() => conversations.id, { onDelete: 'cascade' }),
+    userId: bigint('user_id', { mode: 'number' })
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    role: text('role').default('member').notNull(),
+    lastReadAt: timestamp('last_read_at', { withTimezone: true }),
+    ...timestamps,
+  },
+  (table) => [
+    uniqueIndex('conversation_participants_conv_user_active_idx')
+      .on(table.conversationId, table.userId)
+      .where(sql`${table.deletedAt} IS NULL`),
+    index('conversation_participants_user_id_idx').on(table.userId),
+  ],
+);
+
+export const messages = pgTable(
+  'messages',
+  {
+    id: bigint('id', { mode: 'number' }).generatedAlwaysAsIdentity().primaryKey(),
+    publicId: uuid('public_id').defaultRandom().notNull().unique(),
+    conversationId: bigint('conversation_id', { mode: 'number' })
+      .notNull()
+      .references(() => conversations.id, { onDelete: 'cascade' }),
+    senderId: bigint('sender_id', { mode: 'number' })
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    body: text('body').notNull(),
+    ...timestamps,
+  },
+  (table) => [index('messages_conversation_created_idx').on(table.conversationId, table.createdAt)],
+);
+
+export const notifications = pgTable(
+  'notifications',
+  {
+    id: bigint('id', { mode: 'number' }).generatedAlwaysAsIdentity().primaryKey(),
+    publicId: uuid('public_id').defaultRandom().notNull().unique(),
+    userId: bigint('user_id', { mode: 'number' })
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    type: text('type').notNull(),
+    title: text('title').notNull(),
+    body: text('body'),
+    linkPath: text('link_path'),
+    isRead: boolean('is_read').default(false).notNull(),
+    ...timestamps,
+  },
+  (table) => [
+    index('notifications_user_read_created_idx').on(table.userId, table.isRead, table.createdAt),
+  ],
+);

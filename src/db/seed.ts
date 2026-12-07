@@ -140,6 +140,54 @@ const SEED_API_PERMISSIONS = [
     isPublic: false,
     permissionKey: 'community:write',
   },
+  {
+    method: 'GET',
+    routePattern: '/api/v1/messages/threads',
+    isPublic: false,
+    permissionKey: 'community:read',
+  },
+  {
+    method: 'GET',
+    routePattern: '/api/v1/messages/contacts',
+    isPublic: false,
+    permissionKey: 'community:read',
+  },
+  {
+    method: 'POST',
+    routePattern: '/api/v1/messages/threads',
+    isPublic: false,
+    permissionKey: 'community:write',
+  },
+  {
+    method: 'POST',
+    routePattern: '/api/v1/messages/threads/:threadId/messages',
+    isPublic: false,
+    permissionKey: 'community:write',
+  },
+  {
+    method: 'POST',
+    routePattern: '/api/v1/messages/threads/:threadId/read',
+    isPublic: false,
+    permissionKey: 'community:read',
+  },
+  {
+    method: 'GET',
+    routePattern: '/api/v1/notifications',
+    isPublic: false,
+    permissionKey: 'community:read',
+  },
+  {
+    method: 'POST',
+    routePattern: '/api/v1/notifications/:notificationId/read',
+    isPublic: false,
+    permissionKey: 'community:read',
+  },
+  {
+    method: 'POST',
+    routePattern: '/api/v1/notifications/read-all',
+    isPublic: false,
+    permissionKey: 'community:read',
+  },
 ] as const;
 
 const SEED_POLICIES: {

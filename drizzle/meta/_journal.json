@@ -36,6 +36,20 @@
       "when": 1796497072543,
       "tag": "0004_unify_attachments",
       "breakpoints": true
+    },
+    {
+      "idx": 5,
+      "version": "7",
+      "when": 1796587107990,
+      "tag": "0005_conversations_and_messages",
+      "breakpoints": true
+    },
+    {
+      "idx": 6,
+      "version": "7",
+      "when": 1796626165131,
+      "tag": "0006_notifications",
+      "breakpoints": true
     }
   ]
 }

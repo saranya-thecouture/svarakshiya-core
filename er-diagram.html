@@ -557,6 +557,38 @@
               ],
             },
             {
+              name: 'conversations',
+              cols: [
+                ['id', 'bigint', ['pk']],
+                ['public_id', 'uuid', ['uk']],
+                ['kind', 'text', []],
+                ['title', 'text?', []],
+                ['course_id', 'bigint?', ['fk']],
+                ['last_message_at', 'timestamptz?', []],
+                ['last_message_preview', 'text?', []],
+              ],
+            },
+            {
+              name: 'conversation_participants',
+              cols: [
+                ['id', 'bigint', ['pk']],
+                ['conversation_id', 'bigint', ['fk']],
+                ['user_id', 'bigint', ['fk']],
+                ['role', 'text', []],
+                ['last_read_at', 'timestamptz?', []],
+              ],
+            },
+            {
+              name: 'messages',
+              cols: [
+                ['id', 'bigint', ['pk']],
+                ['public_id', 'uuid', ['uk']],
+                ['conversation_id', 'bigint', ['fk']],
+                ['sender_id', 'bigint', ['fk']],
+                ['body', 'text', []],
+              ],
+            },
+            {
               name: 'notifications',
               cols: [
                 ['id', 'bigint', ['pk']],
@@ -564,6 +596,8 @@
                 ['user_id', 'bigint', ['fk']],
                 ['type', 'text', []],
                 ['title', 'text', []],
+                ['body', 'text?', []],
+                ['link_path', 'text?', []],
                 ['is_read', 'boolean', []],
               ],
             },
@@ -605,6 +639,11 @@
         ['likes', 'users'],
         ['channel_read_states', 'users'],
         ['channel_read_states', 'channels'],
+        ['conversations', 'courses'],
+        ['conversation_participants', 'conversations'],
+        ['conversation_participants', 'users'],
+        ['messages', 'conversations'],
+        ['messages', 'users'],
         ['notifications', 'users'],
       ];
 
