@@ -17,9 +17,11 @@ import {
   sections,
 } from '../../db/schema.js';
 import { AppError } from '../../lib/errors.js';
+import { requireAuth } from '../../lib/rbac.js';
 import { s3Client } from '../../lib/s3.js';
 
 export async function attachmentsRoutes(app: FastifyInstance): Promise<void> {
+  app.addHook('preHandler', requireAuth);
   const typed = app.withTypeProvider<ZodTypeProvider>();
 
   typed.get(

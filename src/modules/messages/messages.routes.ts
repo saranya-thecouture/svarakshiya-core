@@ -15,6 +15,7 @@ import {
   users,
 } from '../../db/schema.js';
 import { AppError } from '../../lib/errors.js';
+import { requireAuth } from '../../lib/rbac.js';
 import { broadcastToUsers } from '../community/community.ws.js';
 import { createAndBroadcastNotifications } from '../notifications/notifications.service.js';
 
@@ -63,6 +64,7 @@ function formatShortTime(d: Date | null | undefined): string {
 }
 
 export async function messagesRoutes(app: FastifyInstance): Promise<void> {
+  app.addHook('preHandler', requireAuth);
   const typed = app.withTypeProvider<ZodTypeProvider>();
 
   typed.get(

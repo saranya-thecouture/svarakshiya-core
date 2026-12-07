@@ -21,6 +21,7 @@
     "db:migrate": "drizzle-kit migrate",
     "db:push": "drizzle-kit push",
     "db:seed": "tsx src/db/seed.ts",
+    "db:seed:all-env": "tsx src/db/seedAllEnv.ts",
     "db:seed:preview": "tsx src/db/seedPreview.ts",
     "db:studio": "drizzle-kit studio",
     "typecheck": "tsc --noEmit",

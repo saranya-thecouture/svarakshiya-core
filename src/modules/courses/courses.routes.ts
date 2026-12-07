@@ -12,6 +12,7 @@ import {
   modules,
 } from '../../db/schema.js';
 import { AppError } from '../../lib/errors.js';
+import { requireAuth } from '../../lib/rbac.js';
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -83,6 +84,7 @@ const courseDetailSchema = z.object({
 });
 
 export async function coursesRoutes(app: FastifyInstance): Promise<void> {
+  app.addHook('preHandler', requireAuth);
   const typed = app.withTypeProvider<ZodTypeProvider>();
 
   typed.get(

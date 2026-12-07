@@ -16,6 +16,7 @@ import {
   users,
 } from '../../db/schema.js';
 import { AppError } from '../../lib/errors.js';
+import { requireAuth } from '../../lib/rbac.js';
 import {
   assertPostMatchesChannelPolicy,
   canUserPostInChannel,
@@ -294,6 +295,10 @@ async function toggleTargetLike(
 }
 
 export async function communityRoutes(app: FastifyInstance): Promise<void> {
+  app.addHook('preHandler', async (request, reply) => {
+    if (request.url.startsWith('/api/v1/community/ws')) return;
+    await requireAuth(request, reply);
+  });
   const typed = app.withTypeProvider<ZodTypeProvider>();
 
   await registerCommunityWebsocket(app);

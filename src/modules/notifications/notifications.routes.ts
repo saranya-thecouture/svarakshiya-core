@@ -5,6 +5,7 @@ import { z } from 'zod';
 import { db } from '../../db/index.js';
 import { conversationParticipants, conversations, notifications } from '../../db/schema.js';
 import { AppError } from '../../lib/errors.js';
+import { requireAuth } from '../../lib/rbac.js';
 
 const notificationSchema = z.object({
   id: z.string().uuid(),
@@ -17,6 +18,7 @@ const notificationSchema = z.object({
 });
 
 export async function notificationsRoutes(app: FastifyInstance): Promise<void> {
+  app.addHook('preHandler', requireAuth);
   const typed = app.withTypeProvider<ZodTypeProvider>();
 
   typed.get(
