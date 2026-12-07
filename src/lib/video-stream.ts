@@ -65,7 +65,7 @@ function signBunnyUrl(
 
   const expires = Math.floor(Date.now() / 1000) + PLAYBACK_TTL_SECONDS;
   const tokenPath = `/${cleanGuid}/`;
-  const hashable = `${tokenKey}${tokenPath}${expires}`;
+  const hashable = `${tokenKey}${tokenPath}${expires}token_path=${tokenPath}`;
   const token = crypto
     .createHash('sha256')
     .update(hashable)
