@@ -265,6 +265,8 @@ export const lessonProgress = pgTable(
       .notNull()
       .references(() => lessons.id, { onDelete: 'cascade' }),
     watchedSeconds: integer('watched_seconds').default(0).notNull(),
+    watchedRanges: jsonb('watched_ranges').$type<[number, number][]>().default([]).notNull(),
+    lastPositionSeconds: integer('last_position_seconds').default(0).notNull(),
     isCompleted: boolean('is_completed').default(false).notNull(),
     completedAt: timestamp('completed_at', { withTimezone: true }),
     ...timestamps,

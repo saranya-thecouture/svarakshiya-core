@@ -49,21 +49,23 @@ function isBunnyStreamAllowedInEnv(): boolean {
 
 function signBunnyUrl(
   cdnHostname: string,
-  urlPath: string,
+  videoGuid: string,
   tokenKey?: string,
 ): {
   url: string;
   expiresAt: string | null;
 } {
   const cleanHost = cdnHostname.replace(/^https?:\/\//, '').replace(/\/+$/, '');
-  const normalizedPath = urlPath.startsWith('/') ? urlPath : `/${urlPath}`;
+  const cleanGuid = videoGuid.replace(/^\/+|\/+$/g, '');
+  const playlistPath = `/${cleanGuid}/playlist.m3u8`;
 
   if (!tokenKey) {
-    return { url: `https://${cleanHost}${normalizedPath}`, expiresAt: null };
+    return { url: `https://${cleanHost}${playlistPath}`, expiresAt: null };
   }
 
   const expires = Math.floor(Date.now() / 1000) + PLAYBACK_TTL_SECONDS;
-  const hashable = `${tokenKey}${normalizedPath}${expires}`;
+  const tokenPath = `/${cleanGuid}/`;
+  const hashable = `${tokenKey}${tokenPath}${expires}`;
   const token = crypto
     .createHash('sha256')
     .update(hashable)
@@ -72,8 +74,9 @@ function signBunnyUrl(
     .replace(/\//g, '_')
     .replace(/=+$/, '');
 
+  const encodedPath = encodeURIComponent(tokenPath);
   return {
-    url: `https://${cleanHost}${normalizedPath}?token=${token}&expires=${expires}`,
+    url: `https://${cleanHost}/bcdn_token=${token}&expires=${expires}&token_path=${encodedPath}${playlistPath}`,
     expiresAt: new Date(expires * 1000).toISOString(),
   };
 }
@@ -300,7 +303,7 @@ export async function getLessonPlayback(
     }
     const { url, expiresAt } = signBunnyUrl(
       env.BUNNY_STREAM_CDN_HOSTNAME,
-      `/${videoProviderId}/playlist.m3u8`,
+      videoProviderId,
       env.BUNNY_STREAM_TOKEN_KEY,
     );
     return {
