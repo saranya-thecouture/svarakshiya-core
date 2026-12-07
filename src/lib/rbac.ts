@@ -142,6 +142,17 @@ export async function getUserAuthContext(publicId: string): Promise<AuthUserCont
   };
 }
 
+export async function authenticateToken(token: string): Promise<AuthUserContext> {
+  let payload;
+  try {
+    payload = await verifyAccessToken(token);
+  } catch {
+    throw new AppError(401, 'INVALID_TOKEN', 'Access token is invalid or expired');
+  }
+
+  return getUserAuthContext(payload.sub);
+}
+
 export async function authenticateRequest(request: FastifyRequest): Promise<AuthUserContext> {
   if (request.authUser) {
     return request.authUser;
@@ -153,14 +164,7 @@ export async function authenticateRequest(request: FastifyRequest): Promise<Auth
   }
 
   const token = header.slice('Bearer '.length).trim();
-  let payload;
-  try {
-    payload = await verifyAccessToken(token);
-  } catch {
-    throw new AppError(401, 'INVALID_TOKEN', 'Access token is invalid or expired');
-  }
-
-  const context = await getUserAuthContext(payload.sub);
+  const context = await authenticateToken(token);
   request.authUser = context;
   return context;
 }

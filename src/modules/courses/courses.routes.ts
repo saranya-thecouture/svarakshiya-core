@@ -1,11 +1,10 @@
-import { and, asc, eq, inArray, isNull } from 'drizzle-orm';
+import { and, asc, eq, inArray, isNull, or } from 'drizzle-orm';
 import type { FastifyInstance } from 'fastify';
 import type { ZodTypeProvider } from 'fastify-type-provider-zod';
 import { z } from 'zod';
 import { db } from '../../db/index.js';
 import {
   attachments,
-  courseAttachments,
   courses,
   enrollments,
   lessonProgress,
@@ -13,6 +12,7 @@ import {
   modules,
 } from '../../db/schema.js';
 import { AppError } from '../../lib/errors.js';
+import { requireAuth } from '../../lib/rbac.js';
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -84,6 +84,7 @@ const courseDetailSchema = z.object({
 });
 
 export async function coursesRoutes(app: FastifyInstance): Promise<void> {
+  app.addHook('preHandler', requireAuth);
   const typed = app.withTypeProvider<ZodTypeProvider>();
 
   typed.get(
@@ -264,37 +265,42 @@ export async function coursesRoutes(app: FastifyInstance): Promise<void> {
               )
           : Promise.resolve([]),
         db
-          .select({
-            courseAttachment: courseAttachments,
-            attachment: attachments,
-          })
-          .from(courseAttachments)
-          .innerJoin(attachments, eq(courseAttachments.attachmentId, attachments.id))
+          .select()
+          .from(attachments)
           .where(
             and(
-              eq(courseAttachments.courseId, courseRow.id),
-              isNull(courseAttachments.deletedAt),
               isNull(attachments.deletedAt),
+              or(
+                and(eq(attachments.targetType, 'course'), eq(attachments.targetId, courseRow.id)),
+                ...(lessonIds.length > 0
+                  ? [
+                      and(
+                        eq(attachments.targetType, 'lesson'),
+                        inArray(attachments.targetId, lessonIds),
+                      ),
+                    ]
+                  : []),
+              ),
             ),
           )
-          .orderBy(asc(courseAttachments.position), asc(courseAttachments.id)),
+          .orderBy(asc(attachments.position), asc(attachments.id)),
       ]);
 
       const progressByLesson = new Map(progressRows.map((p) => [p.lessonId, p]));
       const resourcesByLesson = new Map<number, z.infer<typeof resourceSchema>[]>();
       const courseResources: z.infer<typeof resourceSchema>[] = [];
 
-      for (const { courseAttachment, attachment } of attachmentRows) {
+      for (const attachment of attachmentRows) {
         const resItem = {
           id: attachment.publicId,
-          title: courseAttachment.title ?? attachment.fileName,
+          title: attachment.title ?? attachment.fileName,
           fileName: attachment.fileName,
           mimeType: attachment.mimeType,
         };
-        if (courseAttachment.lessonId) {
-          const list = resourcesByLesson.get(courseAttachment.lessonId) ?? [];
+        if (attachment.targetType === 'lesson' && attachment.targetId) {
+          const list = resourcesByLesson.get(attachment.targetId) ?? [];
           list.push(resItem);
-          resourcesByLesson.set(courseAttachment.lessonId, list);
+          resourcesByLesson.set(attachment.targetId, list);
         } else {
           courseResources.push(resItem);
         }

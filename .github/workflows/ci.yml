@@ -89,6 +89,16 @@ jobs:
           DATABASE_URL: ${{ secrets.DATABASE_URL }}
         run: bunx drizzle-kit migrate
 
+      - name: Seed All-Env RBAC (Preview DB)
+        env:
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+        run: bun run db:seed:all-env
+
+      - name: Seed Preview DB (Minimal Courses & Channels)
+        env:
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+        run: bun run db:seed:preview
+
       - name: Install Vercel CLI
         run: bun add -g vercel
 

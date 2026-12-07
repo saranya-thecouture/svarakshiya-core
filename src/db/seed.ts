@@ -3,12 +3,13 @@ import { db, pool } from './index.js';
 import {
   apiPermissions,
   attachments,
+  channelPosts,
   channels,
-  courseAttachments,
   courses,
   lessons,
   modules,
   permissions,
+  policies,
   posts,
   rolePermissions,
   roles,
@@ -16,7 +17,9 @@ import {
   userProfiles,
   userRoles,
   users,
+  type ChannelPolicyConfig,
   type CourseMetadata,
+  type PostPolicyConfig,
 } from './schema.js';
 
 const SEED_ROLES = [
@@ -95,7 +98,237 @@ const SEED_API_PERMISSIONS = [
     isPublic: false,
     permissionKey: 'community:read',
   },
+  {
+    method: 'GET',
+    routePattern: '/api/v1/community/policies',
+    isPublic: false,
+    permissionKey: 'community:read',
+  },
+  {
+    method: 'POST',
+    routePattern: '/api/v1/community/posts',
+    isPublic: false,
+    permissionKey: 'community:write',
+  },
+  {
+    method: 'PATCH',
+    routePattern: '/api/v1/community/posts/:postId/policy',
+    isPublic: false,
+    permissionKey: 'community:write',
+  },
+  {
+    method: 'POST',
+    routePattern: '/api/v1/community/posts/:postId/comments',
+    isPublic: false,
+    permissionKey: 'community:write',
+  },
+  {
+    method: 'POST',
+    routePattern: '/api/v1/community/posts/:postId/like',
+    isPublic: false,
+    permissionKey: 'community:write',
+  },
+  {
+    method: 'POST',
+    routePattern: '/api/v1/community/comments/:commentId/like',
+    isPublic: false,
+    permissionKey: 'community:write',
+  },
+  {
+    method: 'POST',
+    routePattern: '/api/v1/attachments/presign',
+    isPublic: false,
+    permissionKey: 'community:write',
+  },
+  {
+    method: 'GET',
+    routePattern: '/api/v1/messages/threads',
+    isPublic: false,
+    permissionKey: 'community:read',
+  },
+  {
+    method: 'GET',
+    routePattern: '/api/v1/messages/contacts',
+    isPublic: false,
+    permissionKey: 'community:read',
+  },
+  {
+    method: 'POST',
+    routePattern: '/api/v1/messages/threads',
+    isPublic: false,
+    permissionKey: 'community:write',
+  },
+  {
+    method: 'POST',
+    routePattern: '/api/v1/messages/threads/:threadId/messages',
+    isPublic: false,
+    permissionKey: 'community:write',
+  },
+  {
+    method: 'POST',
+    routePattern: '/api/v1/messages/threads/:threadId/read',
+    isPublic: false,
+    permissionKey: 'community:read',
+  },
+  {
+    method: 'GET',
+    routePattern: '/api/v1/notifications',
+    isPublic: false,
+    permissionKey: 'community:read',
+  },
+  {
+    method: 'POST',
+    routePattern: '/api/v1/notifications/:notificationId/read',
+    isPublic: false,
+    permissionKey: 'community:read',
+  },
+  {
+    method: 'POST',
+    routePattern: '/api/v1/notifications/read-all',
+    isPublic: false,
+    permissionKey: 'community:read',
+  },
 ] as const;
+
+const SEED_POLICIES: {
+  slug: string;
+  name: string;
+  description: string;
+  policyType: 'channel' | 'post';
+  config: ChannelPolicyConfig | PostPolicyConfig;
+}[] = [
+  {
+    slug: 'intro-channel-policy',
+    name: 'Open Discussion & Introductions',
+    description: 'All eligible learners can post text and optional media with full reactions.',
+    policyType: 'channel',
+    config: {
+      posting: {
+        allowLearnerPosts: true,
+        requireTitle: false,
+        requireDescription: true,
+        minDescriptionLength: 2,
+        mediaRule: 'optional',
+        maxAttachments: 4,
+      },
+      reactions: {
+        allowLikes: true,
+        allowComments: true,
+        showLikeCount: true,
+        showCommentCount: true,
+        childOverridable: true,
+      },
+    },
+  },
+  {
+    slug: 'photo-story-policy',
+    name: 'Photos + Story Required',
+    description: 'Requires at least one photo and a detailed story/fit description.',
+    policyType: 'channel',
+    config: {
+      posting: {
+        allowLearnerPosts: true,
+        requireTitle: false,
+        requireDescription: true,
+        minDescriptionLength: 20,
+        mediaRule: 'photo_required',
+        maxAttachments: 5,
+      },
+      reactions: {
+        allowLikes: true,
+        allowComments: true,
+        showLikeCount: true,
+        showCommentCount: true,
+        childOverridable: true,
+      },
+    },
+  },
+  {
+    slug: 'photo-only-showcase',
+    name: 'Photos Only Showcase',
+    description: 'Showcase channel requiring photos; caption is optional.',
+    policyType: 'channel',
+    config: {
+      posting: {
+        allowLearnerPosts: true,
+        requireTitle: false,
+        requireDescription: false,
+        mediaRule: 'photo_required',
+        maxAttachments: 5,
+      },
+      reactions: {
+        allowLikes: true,
+        allowComments: true,
+        showLikeCount: true,
+        showCommentCount: true,
+        childOverridable: true,
+      },
+    },
+  },
+  {
+    slug: 'video-critique-policy',
+    name: 'Video Critique Required',
+    description: 'Requires a fitting or stitching video attachment for critique.',
+    policyType: 'channel',
+    config: {
+      posting: {
+        allowLearnerPosts: true,
+        requireTitle: true,
+        requireDescription: false,
+        mediaRule: 'video_required',
+        maxAttachments: 2,
+      },
+      reactions: {
+        allowLikes: true,
+        allowComments: true,
+        showLikeCount: true,
+        showCommentCount: true,
+        childOverridable: true,
+      },
+    },
+  },
+  {
+    slug: 'announcements-readonly',
+    name: 'Admin Announcements (Read-Only Posts)',
+    description: 'Only admins/mentors can post; reaction rules strictly follow channel settings.',
+    policyType: 'channel',
+    config: {
+      posting: {
+        allowLearnerPosts: false,
+        requireTitle: true,
+        requireDescription: true,
+        mediaRule: 'optional',
+        maxAttachments: 4,
+      },
+      reactions: {
+        allowLikes: true,
+        allowComments: true,
+        showLikeCount: true,
+        showCommentCount: false,
+        childOverridable: false,
+      },
+    },
+  },
+  {
+    slug: 'post-no-comments',
+    name: 'Disable Comments on Post',
+    description: 'Post-level override disabling replies while keeping likes active.',
+    policyType: 'post',
+    config: {
+      allowComments: false,
+    },
+  },
+  {
+    slug: 'post-hide-counts',
+    name: 'Hide Reaction & Comment Counts',
+    description: 'Post-level override hiding like and comment counts from learners.',
+    policyType: 'post',
+    config: {
+      showLikeCount: false,
+      showCommentCount: false,
+    },
+  },
+];
 
 const SEED_COURSES: {
   slug: string;
@@ -239,6 +472,8 @@ const SEED_SECTIONS = [
         slug: 'kurti-qa',
         name: 'Kurti Masterclass Q&A',
         minRoleRank: 10,
+        minWriteRoleRank: 10,
+        policySlug: 'intro-channel-policy',
         description:
           'Dec 10 Zoom cohort channel — ask questions before and after the live session.',
         position: 1,
@@ -247,6 +482,8 @@ const SEED_SECTIONS = [
         slug: 'introduce',
         name: 'Introduce Yourself',
         minRoleRank: 10,
+        minWriteRoleRank: 10,
+        policySlug: 'intro-channel-policy',
         description: 'Say hello — where you sew from and what you love to make.',
         position: 2,
       },
@@ -264,6 +501,8 @@ const SEED_SECTIONS = [
         slug: 'fit-help',
         name: 'Drafting & Fit Help Desk',
         minRoleRank: 20,
+        minWriteRoleRank: 20,
+        policySlug: 'photo-story-policy',
         description: 'Stuck on a draft? Share photos and measurements for fit help.',
         position: 1,
       },
@@ -271,6 +510,8 @@ const SEED_SECTIONS = [
         slug: 'stitched-kurtis',
         name: 'Show Your Stitched Kurtis',
         minRoleRank: 20,
+        minWriteRoleRank: 20,
+        policySlug: 'photo-only-showcase',
         description: 'Show off finished kurtis made from your own patterns.',
         position: 2,
       },
@@ -288,6 +529,8 @@ const SEED_SECTIONS = [
         slug: 'blouse-studio',
         name: 'Blouse & Princess Cut Studio',
         minRoleRank: 30,
+        minWriteRoleRank: 30,
+        policySlug: 'video-critique-policy',
         description: 'Advanced bodice fitting, grading charts, and client consultations.',
         position: 1,
       },
@@ -295,6 +538,8 @@ const SEED_SECTIONS = [
         slug: 'diamond-lounge',
         name: 'Diamond Couture Lounge',
         minRoleRank: 50,
+        minWriteRoleRank: 100,
+        policySlug: 'announcements-readonly',
         description: 'Private atelier critiques and production mentorship for Diamond members.',
         position: 2,
       },
@@ -489,29 +734,44 @@ async function seed(): Promise<void> {
           .returning({ id: lessons.id });
 
         if (lessonRow && idx === 0) {
-          const [attRow] = await db
-            .insert(attachments)
-            .values({
-              bucket: 'svarakshiya-assets',
-              objectKey: `courses/${c.slug}/module-1-guide.pdf`,
-              fileName: `${c.slug}-drafting-guide.pdf`,
-              mimeType: 'application/pdf',
-              uploadedBy: mentorUser?.id ?? null,
-            })
-            .returning({ id: attachments.id });
-
-          if (attRow) {
-            await db.insert(courseAttachments).values({
-              attachmentId: attRow.id,
-              courseId: courseRow.id,
-              moduleId: modRow.id,
-              lessonId: lessonRow.id,
-              title: `${modTitle} Reference Chart (PDF)`,
-              position: 1,
-            });
-          }
+          await db.insert(attachments).values({
+            targetType: 'lesson',
+            targetId: lessonRow.id,
+            title: `${modTitle} Reference Chart (PDF)`,
+            position: 1,
+            bucket: 'svarakshiya-assets',
+            objectKey: `courses/${c.slug}/module-1-guide.pdf`,
+            fileName: `${c.slug}-drafting-guide.pdf`,
+            mimeType: 'application/pdf',
+            uploadedBy: mentorUser?.id ?? null,
+          });
         }
       }
+    }
+  }
+
+  const policyIdBySlug = new Map<string, number>();
+  for (const pol of SEED_POLICIES) {
+    const [existingPolicy] = await db
+      .select({ id: policies.id })
+      .from(policies)
+      .where(and(eq(policies.slug, pol.slug), isNull(policies.deletedAt)))
+      .limit(1);
+
+    if (existingPolicy) {
+      policyIdBySlug.set(pol.slug, existingPolicy.id);
+    } else {
+      const [inserted] = await db
+        .insert(policies)
+        .values({
+          slug: pol.slug,
+          name: pol.name,
+          description: pol.description,
+          policyType: pol.policyType,
+          config: pol.config,
+        })
+        .returning({ id: policies.id });
+      if (inserted) policyIdBySlug.set(pol.slug, inserted.id);
     }
   }
 
@@ -541,8 +801,9 @@ async function seed(): Promise<void> {
     if (!sectionRow) continue;
 
     for (const ch of sec.channels) {
+      const policyId = policyIdBySlug.get(ch.policySlug) ?? null;
       let [chRow] = await db
-        .select({ id: channels.id })
+        .select({ id: channels.id, policyId: channels.policyId })
         .from(channels)
         .where(and(eq(channels.slug, ch.slug), isNull(channels.deletedAt)))
         .limit(1);
@@ -552,14 +813,21 @@ async function seed(): Promise<void> {
           .insert(channels)
           .values({
             sectionId: sectionRow.id,
+            policyId,
             slug: ch.slug,
             name: ch.name,
             description: ch.description,
             minRoleRank: ch.minRoleRank,
+            minWriteRoleRank: ch.minWriteRoleRank,
             position: ch.position,
           })
-          .returning({ id: channels.id });
+          .returning({ id: channels.id, policyId: channels.policyId });
         chRow = inserted;
+      } else if (!chRow.policyId && policyId) {
+        await db
+          .update(channels)
+          .set({ policyId, minWriteRoleRank: ch.minWriteRoleRank })
+          .where(eq(channels.id, chRow.id));
       }
 
       if (chRow) channelIdBySlug.set(ch.slug, chRow.id);
@@ -615,15 +883,45 @@ async function seed(): Promise<void> {
         .limit(1);
 
       if (!existingPost) {
-        await db.insert(posts).values({
-          channelId,
-          authorId: mentorUser.id,
-          postType: p.postType,
-          title: p.title,
-          body: p.body,
-          topicTag: p.topicTag,
-          isPinned: p.isPinned,
-        });
+        const [insertedPost] = await db
+          .insert(posts)
+          .values({
+            channelId,
+            authorId: mentorUser.id,
+            postType: p.postType,
+            title: p.title,
+            body: p.body,
+            topicTag: p.topicTag,
+            isPinned: p.isPinned,
+          })
+          .returning({ id: posts.id });
+
+        if (insertedPost) {
+          await db.insert(channelPosts).values({
+            channelId,
+            postId: insertedPost.id,
+            isPinned: p.isPinned,
+          });
+        }
+      } else {
+        const [existingLink] = await db
+          .select({ id: channelPosts.id })
+          .from(channelPosts)
+          .where(
+            and(
+              eq(channelPosts.channelId, channelId),
+              eq(channelPosts.postId, existingPost.id),
+              isNull(channelPosts.deletedAt),
+            ),
+          )
+          .limit(1);
+        if (!existingLink) {
+          await db.insert(channelPosts).values({
+            channelId,
+            postId: existingPost.id,
+            isPinned: p.isPinned,
+          });
+        }
       }
     }
   }

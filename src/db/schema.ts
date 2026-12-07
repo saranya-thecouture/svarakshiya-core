@@ -276,44 +276,54 @@ export const lessonProgress = pgTable(
   ],
 );
 
-export const attachments = pgTable('attachments', {
-  id: bigint('id', { mode: 'number' }).generatedAlwaysAsIdentity().primaryKey(),
-  publicId: uuid('public_id').defaultRandom().notNull().unique(),
-  bucket: text('bucket').notNull(),
-  objectKey: text('object_key').notNull(),
-  fileName: text('file_name').notNull(),
-  mimeType: text('mime_type').notNull(),
-  sizeBytes: bigint('size_bytes', { mode: 'number' }),
-  uploadedBy: bigint('uploaded_by', { mode: 'number' }).references(() => users.id, {
-    onDelete: 'set null',
-  }),
-  ...timestamps,
-});
+export interface ChannelPolicyConfig {
+  posting: {
+    allowLearnerPosts: boolean;
+    requireTitle: boolean;
+    requireDescription: boolean;
+    minDescriptionLength?: number;
+    mediaRule:
+      'none' | 'optional' | 'photo_only' | 'photo_required' | 'video_required' | 'media_required';
+    maxAttachments: number;
+  };
+  reactions: {
+    allowLikes: boolean;
+    allowComments: boolean;
+    showLikeCount: boolean;
+    showCommentCount: boolean;
+    childOverridable: boolean;
+  };
+}
 
-export const courseAttachments = pgTable(
-  'course_attachments',
+export interface PostPolicyConfig {
+  allowLikes?: boolean;
+  allowComments?: boolean;
+  showLikeCount?: boolean;
+  showCommentCount?: boolean;
+}
+
+export type PolicyConfig = ChannelPolicyConfig | PostPolicyConfig;
+
+export const attachments = pgTable(
+  'attachments',
   {
     id: bigint('id', { mode: 'number' }).generatedAlwaysAsIdentity().primaryKey(),
-    attachmentId: bigint('attachment_id', { mode: 'number' })
-      .notNull()
-      .references(() => attachments.id, { onDelete: 'cascade' }),
-    courseId: bigint('course_id', { mode: 'number' }).references(() => courses.id, {
-      onDelete: 'cascade',
-    }),
-    moduleId: bigint('module_id', { mode: 'number' }).references(() => modules.id, {
-      onDelete: 'cascade',
-    }),
-    lessonId: bigint('lesson_id', { mode: 'number' }).references(() => lessons.id, {
-      onDelete: 'cascade',
-    }),
+    publicId: uuid('public_id').defaultRandom().notNull().unique(),
+    targetType: text('target_type'),
+    targetId: bigint('target_id', { mode: 'number' }),
     title: text('title'),
     position: integer('position').default(0).notNull(),
+    bucket: text('bucket').notNull(),
+    objectKey: text('object_key').notNull(),
+    fileName: text('file_name').notNull(),
+    mimeType: text('mime_type').notNull(),
+    sizeBytes: bigint('size_bytes', { mode: 'number' }),
+    uploadedBy: bigint('uploaded_by', { mode: 'number' }).references(() => users.id, {
+      onDelete: 'set null',
+    }),
     ...timestamps,
   },
-  (table) => [
-    index('course_attachments_course_id_idx').on(table.courseId),
-    index('course_attachments_lesson_id_idx').on(table.lessonId),
-  ],
+  (table) => [index('attachments_target_idx').on(table.targetType, table.targetId)],
 );
 
 export const enrollments = pgTable(
@@ -367,6 +377,26 @@ export const sections = pgTable(
   ],
 );
 
+export const policies = pgTable(
+  'policies',
+  {
+    id: bigint('id', { mode: 'number' }).generatedAlwaysAsIdentity().primaryKey(),
+    publicId: uuid('public_id').defaultRandom().notNull().unique(),
+    slug: text('slug').notNull(),
+    name: text('name').notNull(),
+    description: text('description').default('').notNull(),
+    policyType: text('policy_type').notNull(),
+    config: jsonb('config').$type<PolicyConfig>().notNull(),
+    ...timestamps,
+  },
+  (table) => [
+    uniqueIndex('policies_slug_active_idx')
+      .on(table.slug)
+      .where(sql`${table.deletedAt} IS NULL`),
+    index('policies_type_idx').on(table.policyType),
+  ],
+);
+
 export const channels = pgTable(
   'channels',
   {
@@ -378,7 +408,11 @@ export const channels = pgTable(
     courseId: bigint('course_id', { mode: 'number' }).references(() => courses.id, {
       onDelete: 'set null',
     }),
+    policyId: bigint('policy_id', { mode: 'number' }).references(() => policies.id, {
+      onDelete: 'set null',
+    }),
     minRoleRank: integer('min_role_rank').default(10).notNull(),
+    minWriteRoleRank: integer('min_write_role_rank').default(10).notNull(),
     slug: text('slug').notNull(),
     name: text('name').notNull(),
     description: text('description').default('').notNull(),
@@ -404,6 +438,9 @@ export const posts = pgTable(
     authorId: bigint('author_id', { mode: 'number' })
       .notNull()
       .references(() => users.id, { onDelete: 'cascade' }),
+    policyId: bigint('policy_id', { mode: 'number' }).references(() => policies.id, {
+      onDelete: 'set null',
+    }),
     postType: text('post_type').default('discussion').notNull(),
     title: text('title').notNull(),
     body: text('body').notNull(),
@@ -414,4 +451,138 @@ export const posts = pgTable(
     ...timestamps,
   },
   (table) => [index('posts_channel_id_idx').on(table.channelId)],
+);
+
+export const channelPosts = pgTable(
+  'channel_posts',
+  {
+    id: bigint('id', { mode: 'number' }).generatedAlwaysAsIdentity().primaryKey(),
+    channelId: bigint('channel_id', { mode: 'number' })
+      .notNull()
+      .references(() => channels.id, { onDelete: 'cascade' }),
+    postId: bigint('post_id', { mode: 'number' })
+      .notNull()
+      .references(() => posts.id, { onDelete: 'cascade' }),
+    isPinned: boolean('is_pinned').default(false).notNull(),
+    ...timestamps,
+  },
+  (table) => [
+    uniqueIndex('channel_posts_channel_post_active_idx')
+      .on(table.channelId, table.postId)
+      .where(sql`${table.deletedAt} IS NULL`),
+    index('channel_posts_post_id_idx').on(table.postId),
+  ],
+);
+
+export const comments = pgTable(
+  'comments',
+  {
+    id: bigint('id', { mode: 'number' }).generatedAlwaysAsIdentity().primaryKey(),
+    publicId: uuid('public_id').defaultRandom().notNull().unique(),
+    authorId: bigint('author_id', { mode: 'number' })
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    targetType: text('target_type').notNull(),
+    targetId: bigint('target_id', { mode: 'number' }).notNull(),
+    commentType: text('comment_type').default('comment').notNull(),
+    body: text('body').notNull(),
+    likesCount: integer('likes_count').default(0).notNull(),
+    ...timestamps,
+  },
+  (table) => [index('comments_target_idx').on(table.targetType, table.targetId)],
+);
+
+export const likes = pgTable(
+  'likes',
+  {
+    id: bigint('id', { mode: 'number' }).generatedAlwaysAsIdentity().primaryKey(),
+    userId: bigint('user_id', { mode: 'number' })
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    targetType: text('target_type').notNull(),
+    targetId: bigint('target_id', { mode: 'number' }).notNull(),
+    ...timestamps,
+  },
+  (table) => [
+    uniqueIndex('likes_user_target_active_idx')
+      .on(table.userId, table.targetType, table.targetId)
+      .where(sql`${table.deletedAt} IS NULL`),
+    index('likes_target_idx').on(table.targetType, table.targetId),
+  ],
+);
+
+export const conversations = pgTable(
+  'conversations',
+  {
+    id: bigint('id', { mode: 'number' }).generatedAlwaysAsIdentity().primaryKey(),
+    publicId: uuid('public_id').defaultRandom().notNull().unique(),
+    kind: text('kind').default('direct').notNull(),
+    title: text('title'),
+    courseId: bigint('course_id', { mode: 'number' }).references(() => courses.id, {
+      onDelete: 'set null',
+    }),
+    lastMessageAt: timestamp('last_message_at', { withTimezone: true }),
+    lastMessagePreview: text('last_message_preview'),
+    ...timestamps,
+  },
+  (table) => [index('conversations_last_message_at_idx').on(table.lastMessageAt)],
+);
+
+export const conversationParticipants = pgTable(
+  'conversation_participants',
+  {
+    id: bigint('id', { mode: 'number' }).generatedAlwaysAsIdentity().primaryKey(),
+    conversationId: bigint('conversation_id', { mode: 'number' })
+      .notNull()
+      .references(() => conversations.id, { onDelete: 'cascade' }),
+    userId: bigint('user_id', { mode: 'number' })
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    role: text('role').default('member').notNull(),
+    lastReadAt: timestamp('last_read_at', { withTimezone: true }),
+    ...timestamps,
+  },
+  (table) => [
+    uniqueIndex('conversation_participants_conv_user_active_idx')
+      .on(table.conversationId, table.userId)
+      .where(sql`${table.deletedAt} IS NULL`),
+    index('conversation_participants_user_id_idx').on(table.userId),
+  ],
+);
+
+export const messages = pgTable(
+  'messages',
+  {
+    id: bigint('id', { mode: 'number' }).generatedAlwaysAsIdentity().primaryKey(),
+    publicId: uuid('public_id').defaultRandom().notNull().unique(),
+    conversationId: bigint('conversation_id', { mode: 'number' })
+      .notNull()
+      .references(() => conversations.id, { onDelete: 'cascade' }),
+    senderId: bigint('sender_id', { mode: 'number' })
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    body: text('body').notNull(),
+    ...timestamps,
+  },
+  (table) => [index('messages_conversation_created_idx').on(table.conversationId, table.createdAt)],
+);
+
+export const notifications = pgTable(
+  'notifications',
+  {
+    id: bigint('id', { mode: 'number' }).generatedAlwaysAsIdentity().primaryKey(),
+    publicId: uuid('public_id').defaultRandom().notNull().unique(),
+    userId: bigint('user_id', { mode: 'number' })
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    type: text('type').notNull(),
+    title: text('title').notNull(),
+    body: text('body'),
+    linkPath: text('link_path'),
+    isRead: boolean('is_read').default(false).notNull(),
+    ...timestamps,
+  },
+  (table) => [
+    index('notifications_user_read_created_idx').on(table.userId, table.isRead, table.createdAt),
+  ],
 );
