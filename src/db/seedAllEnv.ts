@@ -59,6 +59,18 @@ const ALL_ENV_API_PERMISSIONS = [
   },
   {
     method: 'GET',
+    routePattern: '/api/v1/courses/:courseId/lessons/:lessonId/playback',
+    isPublic: false,
+    permissionKey: 'courses:read',
+  },
+  {
+    method: 'POST',
+    routePattern: '/api/v1/courses/:courseId/lessons/:lessonId/video-upload',
+    isPublic: false,
+    permissionKey: 'admin:access',
+  },
+  {
+    method: 'GET',
     routePattern: '/api/v1/attachments/:attachmentId/url',
     isPublic: false,
     permissionKey: 'courses:read',

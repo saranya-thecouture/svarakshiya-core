@@ -13,6 +13,7 @@ import {
 } from '../../db/schema.js';
 import { AppError } from '../../lib/errors.js';
 import { requireAuth } from '../../lib/rbac.js';
+import { getLessonPlayback, initLessonVideoUpload } from '../../lib/video-stream.js';
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -530,6 +531,168 @@ export async function coursesRoutes(app: FastifyInstance): Promise<void> {
         isCompleted: nextCompleted,
         progressPercent,
       };
+    },
+  );
+
+  typed.get(
+    '/:courseId/lessons/:lessonId/playback',
+    {
+      schema: {
+        tags: ['Courses'],
+        summary: 'Get a signed playback URL (HLS or MP4) for a lesson video',
+        security: [{ bearerAuth: [] }],
+        params: z.object({
+          courseId: z.string().min(1),
+          lessonId: z.string().uuid(),
+        }),
+        response: {
+          200: z.object({
+            provider: z.enum(['local', 'bunny', 'external']).nullable(),
+            streamType: z.enum(['hls', 'mp4']).nullable(),
+            playbackUrl: z.string().nullable(),
+            expiresAt: z.string().nullable(),
+          }),
+        },
+      },
+    },
+    async (request) => {
+      if (!request.authUser) {
+        throw new AppError(401, 'UNAUTHORIZED', 'Authentication required');
+      }
+
+      const { maxRank } = request.authUser;
+      const { courseId, lessonId } = request.params;
+      const whereKey = UUID_RE.test(courseId)
+        ? eq(courses.publicId, courseId)
+        : eq(courses.slug, courseId);
+
+      const [courseRow] = await db
+        .select()
+        .from(courses)
+        .where(and(whereKey, eq(courses.status, 'published'), isNull(courses.deletedAt)))
+        .limit(1);
+
+      if (!courseRow) {
+        throw new AppError(404, 'NOT_FOUND', 'Course not found');
+      }
+
+      if (courseRow.minRoleRank > maxRank) {
+        throw new AppError(403, 'FORBIDDEN', 'Your current tier cannot access this course');
+      }
+
+      const [lessonRow] = await db
+        .select({
+          id: lessons.id,
+          videoProviderId: lessons.videoProviderId,
+          isFreePreview: lessons.isFreePreview,
+        })
+        .from(lessons)
+        .innerJoin(modules, eq(lessons.moduleId, modules.id))
+        .where(
+          and(
+            eq(lessons.publicId, lessonId),
+            eq(modules.courseId, courseRow.id),
+            isNull(lessons.deletedAt),
+            isNull(modules.deletedAt),
+          ),
+        )
+        .limit(1);
+
+      if (!lessonRow) {
+        throw new AppError(404, 'NOT_FOUND', 'Lesson not found');
+      }
+
+      const playback = await getLessonPlayback(lessonRow.videoProviderId);
+      if (!playback) {
+        return {
+          provider: null,
+          streamType: null,
+          playbackUrl: null,
+          expiresAt: null,
+        };
+      }
+
+      return playback;
+    },
+  );
+
+  typed.post(
+    '/:courseId/lessons/:lessonId/video-upload',
+    {
+      schema: {
+        tags: ['Courses'],
+        summary: 'Initialize a direct lesson video upload (Bunny Stream TUS or local MinIO PUT)',
+        security: [{ bearerAuth: [] }],
+        params: z.object({
+          courseId: z.string().min(1),
+          lessonId: z.string().uuid(),
+        }),
+        body: z.object({
+          filename: z.string().min(1).max(200),
+          contentType: z.string().regex(/^video\/[a-zA-Z0-9.+-]+$/, 'Must be a video MIME type'),
+        }),
+        response: {
+          200: z.object({
+            provider: z.enum(['local', 'bunny']),
+            method: z.enum(['PUT', 'TUS']),
+            uploadUrl: z.string(),
+            videoProviderId: z.string(),
+            headers: z.record(z.string(), z.string()),
+          }),
+        },
+      },
+    },
+    async (request) => {
+      if (!request.authUser) {
+        throw new AppError(401, 'UNAUTHORIZED', 'Authentication required');
+      }
+
+      const { courseId, lessonId } = request.params;
+      const whereKey = UUID_RE.test(courseId)
+        ? eq(courses.publicId, courseId)
+        : eq(courses.slug, courseId);
+
+      const [courseRow] = await db
+        .select({ id: courses.id })
+        .from(courses)
+        .where(and(whereKey, isNull(courses.deletedAt)))
+        .limit(1);
+
+      if (!courseRow) {
+        throw new AppError(404, 'NOT_FOUND', 'Course not found');
+      }
+
+      const [lessonRow] = await db
+        .select({ id: lessons.id, publicId: lessons.publicId, title: lessons.title })
+        .from(lessons)
+        .innerJoin(modules, eq(lessons.moduleId, modules.id))
+        .where(
+          and(
+            eq(lessons.publicId, lessonId),
+            eq(modules.courseId, courseRow.id),
+            isNull(lessons.deletedAt),
+            isNull(modules.deletedAt),
+          ),
+        )
+        .limit(1);
+
+      if (!lessonRow) {
+        throw new AppError(404, 'NOT_FOUND', 'Lesson not found');
+      }
+
+      const init = await initLessonVideoUpload({
+        lessonPublicId: lessonRow.publicId,
+        title: lessonRow.title,
+        filename: request.body.filename,
+        contentType: request.body.contentType,
+      });
+
+      await db
+        .update(lessons)
+        .set({ videoProviderId: init.videoProviderId })
+        .where(eq(lessons.id, lessonRow.id));
+
+      return init;
     },
   );
 }

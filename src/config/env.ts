@@ -15,9 +15,16 @@ const envSchema = z.object({
   S3_BUCKET: z.string().default('svarakshiya-assets'),
   S3_ACCESS_KEY: z.string().min(1),
   S3_SECRET_KEY: z.string().min(1),
+  VIDEO_STREAM_PROVIDER: z.enum(['local', 'bunny']).optional(),
+  ALLOW_STAGE_BUNNY_STREAM: z
+    .enum(['true', 'false'])
+    .default('false')
+    .transform((v) => v === 'true'),
+  VERCEL_ENV: z.enum(['production', 'preview', 'development']).optional(),
   BUNNY_STREAM_LIBRARY_ID: z.string().optional(),
   BUNNY_STREAM_API_KEY: z.string().optional(),
   BUNNY_STREAM_TOKEN_KEY: z.string().optional(),
+  BUNNY_STREAM_CDN_HOSTNAME: z.string().optional(),
   GOOGLE_CLIENT_ID: z.string().optional(),
 });
 
