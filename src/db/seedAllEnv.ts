@@ -1,6 +1,6 @@
-import { and, eq, isNull } from 'drizzle-orm';
+import { and, eq, isNull, notInArray } from 'drizzle-orm';
 import { db, pool } from './seedDb.js';
-import { apiPermissions, permissions, rolePermissions, roles } from './schema.js';
+import { apiPermissions, permissions, rolePermissions, roles, userRoles, users } from './schema.js';
 
 const ALL_ENV_ROLES = [
   { slug: 'bronze', name: 'Bronze Member', rank: 10, isSystem: true },
@@ -230,7 +230,7 @@ async function seedAllEnv(): Promise<void> {
   for (const apiPerm of ALL_ENV_API_PERMISSIONS) {
     const permId = apiPerm.permissionKey ? (permIdByKey.get(apiPerm.permissionKey) ?? null) : null;
     const [existing] = await db
-      .select({ id: apiPermissions.id })
+      .select({ id: apiPermissions.id, permissionId: apiPermissions.permissionId })
       .from(apiPermissions)
       .where(
         and(
@@ -248,6 +248,33 @@ async function seedAllEnv(): Promise<void> {
         isPublic: apiPerm.isPublic,
         permissionId: permId,
       });
+    } else if (existing.permissionId !== permId) {
+      await db
+        .update(apiPermissions)
+        .set({ permissionId: permId })
+        .where(eq(apiPermissions.id, existing.id));
+    }
+  }
+
+  // Ensure any users created before RBAC was seeded receive the default bronze role
+  const bronzeRoleId = roleIdBySlug.get('bronze');
+  if (bronzeRoleId) {
+    const usersWithRoles = await db
+      .selectDistinct({ userId: userRoles.userId })
+      .from(userRoles)
+      .where(isNull(userRoles.deletedAt));
+    const assignedIds = usersWithRoles.map((r) => r.userId);
+    const rolelessUsers = await db
+      .select({ id: users.id })
+      .from(users)
+      .where(
+        and(
+          isNull(users.deletedAt),
+          ...(assignedIds.length > 0 ? [notInArray(users.id, assignedIds)] : []),
+        ),
+      );
+    for (const u of rolelessUsers) {
+      await db.insert(userRoles).values({ userId: u.id, roleId: bronzeRoleId });
     }
   }
 
