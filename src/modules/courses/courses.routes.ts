@@ -13,8 +13,90 @@ import {
 } from '../../db/schema.js';
 import { AppError } from '../../lib/errors.js';
 import { requireAuth } from '../../lib/rbac.js';
+import {
+  getLessonPlayback,
+  getLocalHlsManifest,
+  getVideoStreamProvider,
+  initLessonVideoUpload,
+  transcodeLocalVideoToHls,
+  verifyLocalHlsSignature,
+} from '../../lib/video-stream.js';
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const AUTO_COMPLETE_COVERAGE_PERCENT = 90;
+
+function mergeWatchedRanges(
+  existing: [number, number][],
+  incoming: [number, number][],
+  maxDuration: number,
+): [number, number][] {
+  const combined: [number, number][] = [];
+  for (const [rawStart, rawEnd] of [...existing, ...incoming]) {
+    const start = Math.max(0, Math.floor(rawStart));
+    const end = maxDuration > 0 ? Math.min(maxDuration, Math.ceil(rawEnd)) : Math.ceil(rawEnd);
+    if (Number.isFinite(start) && Number.isFinite(end) && end > start) {
+      combined.push([start, end]);
+    }
+  }
+  if (combined.length === 0) return [];
+  combined.sort((a, b) => a[0] - b[0]);
+
+  const merged: [number, number][] = [combined[0]!];
+  for (let i = 1; i < combined.length; i += 1) {
+    const [curStart, curEnd] = combined[i]!;
+    const last = merged[merged.length - 1]!;
+    if (curStart <= last[1] + 1) {
+      last[1] = Math.max(last[1], curEnd);
+    } else {
+      merged.push([curStart, curEnd]);
+    }
+  }
+  return merged;
+}
+
+function sumWatchedSeconds(ranges: [number, number][]): number {
+  let total = 0;
+  for (const [start, end] of ranges) {
+    if (end > start) total += end - start;
+  }
+  return Math.round(total);
+}
+
+function computeLessonCoveragePercent(
+  watchedSeconds: number,
+  durationSeconds: number,
+  isCompleted: boolean,
+): number {
+  if (durationSeconds > 0) {
+    return Math.min(100, Math.round((watchedSeconds / durationSeconds) * 100));
+  }
+  return isCompleted ? 100 : 0;
+}
+
+function computeAggregateCoveragePercent(
+  items: { durationSeconds: number; watchedSeconds: number; isCompleted: boolean }[],
+): number {
+  if (items.length === 0) return 0;
+  let totalDuration = 0;
+  let totalWatched = 0;
+  for (const item of items) {
+    if (item.durationSeconds > 0) {
+      totalDuration += item.durationSeconds;
+      totalWatched += Math.min(item.durationSeconds, Math.max(0, item.watchedSeconds));
+    }
+  }
+  if (totalDuration > 0) {
+    return Math.min(100, Math.round((totalWatched / totalDuration) * 100));
+  }
+  const avg =
+    items.reduce(
+      (sum, item) =>
+        sum +
+        computeLessonCoveragePercent(item.watchedSeconds, item.durationSeconds, item.isCompleted),
+      0,
+    ) / items.length;
+  return Math.round(avg);
+}
 
 const courseItemSchema = z.object({
   id: z.string().uuid(),
@@ -54,6 +136,8 @@ const lessonDetailSchema = z.object({
   isFreePreview: z.boolean(),
   position: z.number().int(),
   watchedSeconds: z.number().int(),
+  lastPositionSeconds: z.number().int(),
+  progressPercent: z.number().int(),
   isCompleted: z.boolean(),
   resources: z.array(resourceSchema),
 });
@@ -63,6 +147,7 @@ const moduleDetailSchema = z.object({
   title: z.string(),
   description: z.string().nullable(),
   position: z.number().int(),
+  progressPercent: z.number().int(),
   lessons: z.array(lessonDetailSchema),
 });
 
@@ -84,7 +169,12 @@ const courseDetailSchema = z.object({
 });
 
 export async function coursesRoutes(app: FastifyInstance): Promise<void> {
-  app.addHook('preHandler', requireAuth);
+  app.addHook('preHandler', async (request, reply) => {
+    if (request.routeOptions.url === '/api/v1/courses/local-hls/:lessonId/:file') {
+      return;
+    }
+    return requireAuth(request, reply);
+  });
   const typed = app.withTypeProvider<ZodTypeProvider>();
 
   typed.get(
@@ -307,6 +397,11 @@ export async function coursesRoutes(app: FastifyInstance): Promise<void> {
       }
 
       const lessonsByModule = new Map<number, z.infer<typeof lessonDetailSchema>[]>();
+      const coverageItems: {
+        durationSeconds: number;
+        watchedSeconds: number;
+        isCompleted: boolean;
+      }[] = [];
       let totalLessons = 0;
       let completedLessons = 0;
       let totalDurationSeconds = 0;
@@ -314,9 +409,21 @@ export async function coursesRoutes(app: FastifyInstance): Promise<void> {
       for (const l of lessonRows) {
         const prog = progressByLesson.get(l.id);
         const isCompleted = prog?.isCompleted ?? false;
+        const watchedSeconds = prog?.watchedSeconds ?? 0;
+        const lastPositionSeconds = prog?.lastPositionSeconds ?? 0;
+        const lessonProgressPercent = computeLessonCoveragePercent(
+          watchedSeconds,
+          l.durationSeconds,
+          isCompleted,
+        );
         totalLessons += 1;
         if (isCompleted) completedLessons += 1;
         totalDurationSeconds += l.durationSeconds;
+        coverageItems.push({
+          durationSeconds: l.durationSeconds,
+          watchedSeconds,
+          isCompleted,
+        });
 
         const list = lessonsByModule.get(l.moduleId) ?? [];
         list.push({
@@ -328,15 +435,16 @@ export async function coursesRoutes(app: FastifyInstance): Promise<void> {
           videoProviderId: l.videoProviderId,
           isFreePreview: l.isFreePreview,
           position: l.position,
-          watchedSeconds: prog?.watchedSeconds ?? 0,
+          watchedSeconds,
+          lastPositionSeconds,
+          progressPercent: lessonProgressPercent,
           isCompleted,
           resources: resourcesByLesson.get(l.id) ?? [],
         });
         lessonsByModule.set(l.moduleId, list);
       }
 
-      const progressPercent =
-        totalLessons > 0 ? Math.round((completedLessons / totalLessons) * 100) : 0;
+      const progressPercent = computeAggregateCoveragePercent(coverageItems);
 
       return {
         id: courseRow.publicId,
@@ -351,13 +459,17 @@ export async function coursesRoutes(app: FastifyInstance): Promise<void> {
         art: courseRow.metadata?.art ?? 'kurti',
         mentor: courseRow.metadata?.mentor,
         badge: courseRow.metadata?.badge,
-        modules: moduleRows.map((m) => ({
-          id: m.publicId,
-          title: m.title,
-          description: m.description,
-          position: m.position,
-          lessons: lessonsByModule.get(m.id) ?? [],
-        })),
+        modules: moduleRows.map((m) => {
+          const modLessons = lessonsByModule.get(m.id) ?? [];
+          return {
+            id: m.publicId,
+            title: m.title,
+            description: m.description,
+            position: m.position,
+            progressPercent: computeAggregateCoveragePercent(modLessons),
+            lessons: modLessons,
+          };
+        }),
         resources: courseResources,
       };
     },
@@ -375,6 +487,9 @@ export async function coursesRoutes(app: FastifyInstance): Promise<void> {
           lessonId: z.string().uuid(),
         }),
         body: z.object({
+          watchedRanges: z.array(z.tuple([z.number().min(0), z.number().min(0)])).optional(),
+          lastPositionSeconds: z.number().int().min(0).optional(),
+          durationSeconds: z.number().int().min(0).optional(),
           watchedSeconds: z.number().int().min(0).optional(),
           isCompleted: z.boolean().optional(),
         }),
@@ -382,6 +497,8 @@ export async function coursesRoutes(app: FastifyInstance): Promise<void> {
           200: z.object({
             lessonId: z.string().uuid(),
             watchedSeconds: z.number().int(),
+            lastPositionSeconds: z.number().int(),
+            lessonProgressPercent: z.number().int(),
             isCompleted: z.boolean(),
             progressPercent: z.number().int(),
           }),
@@ -443,8 +560,48 @@ export async function coursesRoutes(app: FastifyInstance): Promise<void> {
         )
         .limit(1);
 
-      const nextWatched = request.body.watchedSeconds ?? existing?.watchedSeconds ?? 0;
-      const nextCompleted = request.body.isCompleted ?? existing?.isCompleted ?? false;
+      const effectiveDuration =
+        request.body.durationSeconds && request.body.durationSeconds > 0
+          ? request.body.durationSeconds
+          : lessonRow.lesson.durationSeconds;
+
+      if (
+        request.body.durationSeconds &&
+        request.body.durationSeconds > 0 &&
+        request.body.durationSeconds !== lessonRow.lesson.durationSeconds
+      ) {
+        await db
+          .update(lessons)
+          .set({ durationSeconds: request.body.durationSeconds })
+          .where(eq(lessons.id, lessonRow.lesson.id));
+      }
+
+      const existingRanges = existing?.watchedRanges ?? [];
+      const nextRanges =
+        request.body.watchedRanges && request.body.watchedRanges.length > 0
+          ? mergeWatchedRanges(existingRanges, request.body.watchedRanges, effectiveDuration)
+          : existingRanges;
+
+      const nextWatched =
+        request.body.watchedRanges && request.body.watchedRanges.length > 0
+          ? sumWatchedSeconds(nextRanges)
+          : (request.body.watchedSeconds ?? existing?.watchedSeconds ?? 0);
+
+      const rawLastPos = request.body.lastPositionSeconds ?? existing?.lastPositionSeconds ?? 0;
+      const nextLastPos =
+        effectiveDuration > 0 ? Math.min(effectiveDuration, Math.max(0, rawLastPos)) : rawLastPos;
+
+      const lessonCoveragePercent = computeLessonCoveragePercent(
+        nextWatched,
+        effectiveDuration,
+        existing?.isCompleted ?? false,
+      );
+      const nextCompleted =
+        request.body.isCompleted !== undefined
+          ? request.body.isCompleted
+          : Boolean(
+              existing?.isCompleted || lessonCoveragePercent >= AUTO_COMPLETE_COVERAGE_PERCENT,
+            );
       const completedAt = nextCompleted ? (existing?.completedAt ?? new Date()) : null;
 
       if (existing) {
@@ -452,6 +609,8 @@ export async function coursesRoutes(app: FastifyInstance): Promise<void> {
           .update(lessonProgress)
           .set({
             watchedSeconds: nextWatched,
+            watchedRanges: nextRanges,
+            lastPositionSeconds: nextLastPos,
             isCompleted: nextCompleted,
             completedAt,
           })
@@ -461,13 +620,15 @@ export async function coursesRoutes(app: FastifyInstance): Promise<void> {
           userId,
           lessonId: lessonRow.lesson.id,
           watchedSeconds: nextWatched,
+          watchedRanges: nextRanges,
+          lastPositionSeconds: nextLastPos,
           isCompleted: nextCompleted,
           completedAt,
         });
       }
 
       const allCourseLessons = await db
-        .select({ id: lessons.id })
+        .select({ id: lessons.id, durationSeconds: lessons.durationSeconds })
         .from(lessons)
         .innerJoin(modules, eq(lessons.moduleId, modules.id))
         .where(
@@ -479,23 +640,36 @@ export async function coursesRoutes(app: FastifyInstance): Promise<void> {
         );
 
       const allIds = allCourseLessons.map((l) => l.id);
-      const completedRows =
+      const progressRows =
         allIds.length > 0
           ? await db
-              .select({ id: lessonProgress.id })
+              .select({
+                lessonId: lessonProgress.lessonId,
+                watchedSeconds: lessonProgress.watchedSeconds,
+                isCompleted: lessonProgress.isCompleted,
+              })
               .from(lessonProgress)
               .where(
                 and(
                   eq(lessonProgress.userId, userId),
                   inArray(lessonProgress.lessonId, allIds),
-                  eq(lessonProgress.isCompleted, true),
                   isNull(lessonProgress.deletedAt),
                 ),
               )
           : [];
 
-      const progressPercent =
-        allIds.length > 0 ? Math.round((completedRows.length / allIds.length) * 100) : 0;
+      const progMap = new Map(progressRows.map((p) => [p.lessonId, p]));
+      const courseCoverageItems = allCourseLessons.map((l) => {
+        const p = progMap.get(l.id);
+        return {
+          durationSeconds: l.durationSeconds,
+          watchedSeconds: p?.watchedSeconds ?? 0,
+          isCompleted: p?.isCompleted ?? false,
+        };
+      });
+      const progressPercent = computeAggregateCoveragePercent(courseCoverageItems);
+      const allCompleted =
+        courseCoverageItems.length > 0 && courseCoverageItems.every((item) => item.isCompleted);
 
       const [existingEnrollment] = await db
         .select()
@@ -509,7 +683,7 @@ export async function coursesRoutes(app: FastifyInstance): Promise<void> {
         )
         .limit(1);
 
-      const enrollmentStatus = progressPercent === 100 ? 'completed' : 'active';
+      const enrollmentStatus = allCompleted || progressPercent === 100 ? 'completed' : 'active';
       if (existingEnrollment) {
         await db
           .update(enrollments)
@@ -527,9 +701,312 @@ export async function coursesRoutes(app: FastifyInstance): Promise<void> {
       return {
         lessonId,
         watchedSeconds: nextWatched,
+        lastPositionSeconds: nextLastPos,
+        lessonProgressPercent: computeLessonCoveragePercent(
+          nextWatched,
+          effectiveDuration,
+          nextCompleted,
+        ),
         isCompleted: nextCompleted,
         progressPercent,
       };
+    },
+  );
+
+  typed.get(
+    '/:courseId/lessons/:lessonId/playback',
+    {
+      schema: {
+        tags: ['Courses'],
+        summary: 'Get a signed playback URL (HLS or MP4) for a lesson video',
+        security: [{ bearerAuth: [] }],
+        params: z.object({
+          courseId: z.string().min(1),
+          lessonId: z.string().uuid(),
+        }),
+        response: {
+          200: z.object({
+            provider: z.enum(['local', 'bunny', 'external']).nullable(),
+            streamType: z.enum(['hls', 'mp4']).nullable(),
+            playbackUrl: z.string().nullable(),
+            expiresAt: z.string().nullable(),
+          }),
+        },
+      },
+    },
+    async (request) => {
+      if (!request.authUser) {
+        throw new AppError(401, 'UNAUTHORIZED', 'Authentication required');
+      }
+
+      const { maxRank } = request.authUser;
+      const { courseId, lessonId } = request.params;
+      const whereKey = UUID_RE.test(courseId)
+        ? eq(courses.publicId, courseId)
+        : eq(courses.slug, courseId);
+
+      const [courseRow] = await db
+        .select()
+        .from(courses)
+        .where(and(whereKey, eq(courses.status, 'published'), isNull(courses.deletedAt)))
+        .limit(1);
+
+      if (!courseRow) {
+        throw new AppError(404, 'NOT_FOUND', 'Course not found');
+      }
+
+      if (courseRow.minRoleRank > maxRank) {
+        throw new AppError(403, 'FORBIDDEN', 'Your current tier cannot access this course');
+      }
+
+      const [lessonRow] = await db
+        .select({
+          id: lessons.id,
+          publicId: lessons.publicId,
+          videoProviderId: lessons.videoProviderId,
+          isFreePreview: lessons.isFreePreview,
+        })
+        .from(lessons)
+        .innerJoin(modules, eq(lessons.moduleId, modules.id))
+        .where(
+          and(
+            eq(lessons.publicId, lessonId),
+            eq(modules.courseId, courseRow.id),
+            isNull(lessons.deletedAt),
+            isNull(modules.deletedAt),
+          ),
+        )
+        .limit(1);
+
+      if (!lessonRow) {
+        throw new AppError(404, 'NOT_FOUND', 'Lesson not found');
+      }
+
+      const apiBaseUrl = `${request.protocol}://${request.headers.host ?? 'localhost:4000'}`;
+      const playback = await getLessonPlayback(lessonRow.videoProviderId, {
+        lessonPublicId: lessonRow.publicId,
+        apiBaseUrl,
+      });
+      if (!playback) {
+        return {
+          provider: null,
+          streamType: null,
+          playbackUrl: null,
+          expiresAt: null,
+        };
+      }
+
+      return playback;
+    },
+  );
+
+  typed.post(
+    '/:courseId/lessons/:lessonId/video-upload',
+    {
+      schema: {
+        tags: ['Courses'],
+        summary: 'Initialize a direct lesson video upload (Bunny Stream TUS or local MinIO PUT)',
+        security: [{ bearerAuth: [] }],
+        params: z.object({
+          courseId: z.string().min(1),
+          lessonId: z.string().uuid(),
+        }),
+        body: z.object({
+          filename: z.string().min(1).max(200),
+          contentType: z.string().regex(/^video\/[a-zA-Z0-9.+-]+$/, 'Must be a video MIME type'),
+        }),
+        response: {
+          200: z.object({
+            provider: z.enum(['local', 'bunny']),
+            method: z.enum(['PUT', 'TUS']),
+            uploadUrl: z.string(),
+            videoProviderId: z.string(),
+            headers: z.record(z.string(), z.string()),
+          }),
+        },
+      },
+    },
+    async (request) => {
+      if (!request.authUser) {
+        throw new AppError(401, 'UNAUTHORIZED', 'Authentication required');
+      }
+
+      const { courseId, lessonId } = request.params;
+      const whereKey = UUID_RE.test(courseId)
+        ? eq(courses.publicId, courseId)
+        : eq(courses.slug, courseId);
+
+      const [courseRow] = await db
+        .select({ id: courses.id })
+        .from(courses)
+        .where(and(whereKey, isNull(courses.deletedAt)))
+        .limit(1);
+
+      if (!courseRow) {
+        throw new AppError(404, 'NOT_FOUND', 'Course not found');
+      }
+
+      const [lessonRow] = await db
+        .select({ id: lessons.id, publicId: lessons.publicId, title: lessons.title })
+        .from(lessons)
+        .innerJoin(modules, eq(lessons.moduleId, modules.id))
+        .where(
+          and(
+            eq(lessons.publicId, lessonId),
+            eq(modules.courseId, courseRow.id),
+            isNull(lessons.deletedAt),
+            isNull(modules.deletedAt),
+          ),
+        )
+        .limit(1);
+
+      if (!lessonRow) {
+        throw new AppError(404, 'NOT_FOUND', 'Lesson not found');
+      }
+
+      const init = await initLessonVideoUpload({
+        lessonPublicId: lessonRow.publicId,
+        title: lessonRow.title,
+        filename: request.body.filename,
+        contentType: request.body.contentType,
+      });
+
+      return init;
+    },
+  );
+
+  typed.post(
+    '/:courseId/lessons/:lessonId/video-confirm',
+    {
+      schema: {
+        tags: ['Courses'],
+        summary: 'Confirm completed lesson video upload and transcode to HLS in local mode',
+        security: [{ bearerAuth: [] }],
+        params: z.object({
+          courseId: z.string().min(1),
+          lessonId: z.string().uuid(),
+        }),
+        body: z.object({
+          videoProviderId: z.string().min(1).max(500),
+        }),
+        response: {
+          200: z.object({
+            videoProviderId: z.string(),
+            streamType: z.enum(['hls', 'mp4']),
+          }),
+        },
+      },
+    },
+    async (request) => {
+      if (!request.authUser) {
+        throw new AppError(401, 'UNAUTHORIZED', 'Authentication required');
+      }
+
+      const { courseId, lessonId } = request.params;
+      const whereKey = UUID_RE.test(courseId)
+        ? eq(courses.publicId, courseId)
+        : eq(courses.slug, courseId);
+
+      const [courseRow] = await db
+        .select({ id: courses.id })
+        .from(courses)
+        .where(and(whereKey, isNull(courses.deletedAt)))
+        .limit(1);
+
+      if (!courseRow) {
+        throw new AppError(404, 'NOT_FOUND', 'Course not found');
+      }
+
+      const [lessonRow] = await db
+        .select({ id: lessons.id, publicId: lessons.publicId })
+        .from(lessons)
+        .innerJoin(modules, eq(lessons.moduleId, modules.id))
+        .where(
+          and(
+            eq(lessons.publicId, lessonId),
+            eq(modules.courseId, courseRow.id),
+            isNull(lessons.deletedAt),
+            isNull(modules.deletedAt),
+          ),
+        )
+        .limit(1);
+
+      if (!lessonRow) {
+        throw new AppError(404, 'NOT_FOUND', 'Lesson not found');
+      }
+
+      const initialVideoProviderId = request.body.videoProviderId;
+      await db
+        .update(lessons)
+        .set({ videoProviderId: initialVideoProviderId })
+        .where(eq(lessons.id, lessonRow.id));
+
+      if (
+        getVideoStreamProvider() === 'local' &&
+        !initialVideoProviderId.toLowerCase().endsWith('.m3u8')
+      ) {
+        void transcodeLocalVideoToHls({
+          lessonPublicId: lessonRow.publicId,
+          sourceKey: initialVideoProviderId,
+        })
+          .then(async (hlsKey) => {
+            if (hlsKey !== initialVideoProviderId) {
+              await db
+                .update(lessons)
+                .set({ videoProviderId: hlsKey })
+                .where(eq(lessons.id, lessonRow.id));
+            }
+          })
+          .catch((err) => {
+            request.log.warn({ err }, 'Background local HLS transcode failed');
+          });
+      }
+
+      const streamType: 'hls' | 'mp4' =
+        getVideoStreamProvider() === 'bunny' ||
+        initialVideoProviderId.toLowerCase().endsWith('.m3u8')
+          ? 'hls'
+          : 'mp4';
+
+      return {
+        videoProviderId: initialVideoProviderId,
+        streamType,
+      };
+    },
+  );
+
+  typed.get(
+    '/local-hls/:lessonId/:file',
+    {
+      schema: {
+        tags: ['Courses'],
+        summary: 'Serve HMAC-signed local HLS playlist with presigned MinIO segment URLs',
+        params: z.object({
+          lessonId: z.string().uuid(),
+          file: z.string().min(1),
+        }),
+        querystring: z.object({
+          exp: z.coerce.number().int(),
+          sig: z.string().min(1),
+        }),
+      },
+    },
+    async (request, reply) => {
+      const { lessonId, file } = request.params;
+      const { exp, sig } = request.query;
+
+      if (!verifyLocalHlsSignature(lessonId, file, exp, sig)) {
+        throw new AppError(403, 'FORBIDDEN', 'Invalid or expired HLS signature');
+      }
+
+      const apiBaseUrl = `${request.protocol}://${request.headers.host ?? 'localhost:4000'}`;
+      const manifest = await getLocalHlsManifest({
+        lessonPublicId: lessonId,
+        file,
+        apiBaseUrl,
+      });
+
+      return reply.type('application/vnd.apple.mpegurl').send(manifest);
     },
   );
 }

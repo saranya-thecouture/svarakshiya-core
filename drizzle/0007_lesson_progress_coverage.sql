@@ -1,0 +1,2 @@
+ALTER TABLE "lesson_progress" ADD COLUMN "watched_ranges" jsonb DEFAULT '[]'::jsonb NOT NULL;--> statement-breakpoint
+ALTER TABLE "lesson_progress" ADD COLUMN "last_position_seconds" integer DEFAULT 0 NOT NULL;
