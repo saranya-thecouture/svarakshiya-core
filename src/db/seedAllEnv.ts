@@ -292,6 +292,18 @@ const ALL_ENV_API_PERMISSIONS = [
     permissionKey: 'admin:access',
   },
   {
+    method: 'PATCH',
+    routePattern: '/api/v1/admin/community/sections/reorder',
+    isPublic: false,
+    permissionKey: 'admin:access',
+  },
+  {
+    method: 'PATCH',
+    routePattern: '/api/v1/admin/community/sections/:sectionId/channels/reorder',
+    isPublic: false,
+    permissionKey: 'admin:access',
+  },
+  {
     method: 'POST',
     routePattern: '/api/v1/admin/community/channels',
     isPublic: false,
@@ -324,6 +336,24 @@ const ALL_ENV_API_PERMISSIONS = [
   {
     method: 'DELETE',
     routePattern: '/api/v1/admin/community/policies/:policyId',
+    isPublic: false,
+    permissionKey: 'admin:access',
+  },
+  {
+    method: 'POST',
+    routePattern: '/api/v1/admin/resources/presign',
+    isPublic: false,
+    permissionKey: 'admin:access',
+  },
+  {
+    method: 'POST',
+    routePattern: '/api/v1/admin/resources',
+    isPublic: false,
+    permissionKey: 'admin:access',
+  },
+  {
+    method: 'DELETE',
+    routePattern: '/api/v1/admin/resources/:resourceId',
     isPublic: false,
     permissionKey: 'admin:access',
   },

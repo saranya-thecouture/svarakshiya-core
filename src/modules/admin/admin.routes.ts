@@ -1,9 +1,13 @@
-import { and, asc, eq, inArray, isNull } from 'drizzle-orm';
+import { PutObjectCommand } from '@aws-sdk/client-s3';
+import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
+import { and, asc, eq, inArray, isNull, or } from 'drizzle-orm';
 import type { FastifyInstance } from 'fastify';
 import type { ZodTypeProvider } from 'fastify-type-provider-zod';
 import { z } from 'zod';
+import { env } from '../../config/env.js';
 import { db } from '../../db/index.js';
 import {
+  attachments,
   channels,
   courses,
   lessons,
@@ -16,6 +20,7 @@ import {
 } from '../../db/schema.js';
 import { AppError } from '../../lib/errors.js';
 import { requireAuth } from '../../lib/rbac.js';
+import { s3Client } from '../../lib/s3.js';
 
 function slugify(value: string): string {
   const base = value
@@ -131,6 +136,65 @@ export async function adminRoutes(app: FastifyInstance): Promise<void> {
               .orderBy(asc(lessons.position), asc(lessons.id))
           : [];
 
+      const lessonIds = lessonRows.map((l) => l.id);
+      const resourceRows =
+        courseIds.length > 0 || lessonIds.length > 0
+          ? await db
+              .select()
+              .from(attachments)
+              .where(
+                and(
+                  isNull(attachments.deletedAt),
+                  or(
+                    ...(courseIds.length > 0
+                      ? [
+                          and(
+                            eq(attachments.targetType, 'course'),
+                            inArray(attachments.targetId, courseIds),
+                          ),
+                        ]
+                      : []),
+                    ...(lessonIds.length > 0
+                      ? [
+                          and(
+                            eq(attachments.targetType, 'lesson'),
+                            inArray(attachments.targetId, lessonIds),
+                          ),
+                        ]
+                      : []),
+                  ),
+                ),
+              )
+              .orderBy(asc(attachments.position), asc(attachments.id))
+          : [];
+
+      const resourcesByCourse = new Map<
+        number,
+        { id: string; title: string; fileName: string; mimeType: string }[]
+      >();
+      const resourcesByLesson = new Map<
+        number,
+        { id: string; title: string; fileName: string; mimeType: string }[]
+      >();
+      for (const att of resourceRows) {
+        if (!att.targetId) continue;
+        const item = {
+          id: att.publicId,
+          title: att.title ?? att.fileName,
+          fileName: att.fileName,
+          mimeType: att.mimeType,
+        };
+        if (att.targetType === 'course') {
+          const list = resourcesByCourse.get(att.targetId) ?? [];
+          list.push(item);
+          resourcesByCourse.set(att.targetId, list);
+        } else if (att.targetType === 'lesson') {
+          const list = resourcesByLesson.get(att.targetId) ?? [];
+          list.push(item);
+          resourcesByLesson.set(att.targetId, list);
+        }
+      }
+
       const lessonsByModule = new Map<number, typeof lessonRows>();
       for (const l of lessonRows) {
         const list = lessonsByModule.get(l.moduleId) ?? [];
@@ -154,6 +218,7 @@ export async function adminRoutes(app: FastifyInstance): Promise<void> {
             videoProviderId: string | null;
             isFreePreview: boolean;
             position: number;
+            resources: { id: string; title: string; fileName: string; mimeType: string }[];
           }[];
         }[]
       >();
@@ -175,6 +240,7 @@ export async function adminRoutes(app: FastifyInstance): Promise<void> {
             videoProviderId: l.videoProviderId,
             isFreePreview: l.isFreePreview,
             position: l.position,
+            resources: resourcesByLesson.get(l.id) ?? [],
           })),
         });
         modulesByCourse.set(m.courseId, list);
@@ -189,6 +255,7 @@ export async function adminRoutes(app: FastifyInstance): Promise<void> {
           minRoleRank: c.minRoleRank,
           status: c.status,
           metadata: c.metadata ?? {},
+          resources: resourcesByCourse.get(c.id) ?? [],
           modules: modulesByCourse.get(c.id) ?? [],
         })),
       };
@@ -960,6 +1027,71 @@ export async function adminRoutes(app: FastifyInstance): Promise<void> {
     },
   );
 
+  typed.patch(
+    '/community/sections/reorder',
+    {
+      schema: {
+        tags: ['Admin'],
+        summary: 'Reorder community sections',
+        security: [{ bearerAuth: [] }],
+        body: z.object({ sectionIds: z.array(z.string().uuid()).min(1) }),
+      },
+    },
+    async (request) => {
+      await Promise.all(
+        request.body.sectionIds.map((secPublicId, index) =>
+          db
+            .update(sections)
+            .set({ position: index })
+            .where(and(eq(sections.publicId, secPublicId), isNull(sections.deletedAt))),
+        ),
+      );
+
+      return { ok: true };
+    },
+  );
+
+  typed.patch(
+    '/community/sections/:sectionId/channels/reorder',
+    {
+      schema: {
+        tags: ['Admin'],
+        summary: 'Reorder channels inside a community section',
+        security: [{ bearerAuth: [] }],
+        params: z.object({ sectionId: z.string().uuid() }),
+        body: z.object({ channelIds: z.array(z.string().uuid()).min(1) }),
+      },
+    },
+    async (request) => {
+      const [sectionRow] = await db
+        .select({ id: sections.id })
+        .from(sections)
+        .where(and(eq(sections.publicId, request.params.sectionId), isNull(sections.deletedAt)))
+        .limit(1);
+
+      if (!sectionRow) {
+        throw new AppError(404, 'NOT_FOUND', 'Section not found');
+      }
+
+      await Promise.all(
+        request.body.channelIds.map((chPublicId, index) =>
+          db
+            .update(channels)
+            .set({ position: index })
+            .where(
+              and(
+                eq(channels.publicId, chPublicId),
+                eq(channels.sectionId, sectionRow.id),
+                isNull(channels.deletedAt),
+              ),
+            ),
+        ),
+      );
+
+      return { ok: true };
+    },
+  );
+
   // CHANNELS CRUD
   typed.post(
     '/community/channels',
@@ -1283,6 +1415,145 @@ export async function adminRoutes(app: FastifyInstance): Promise<void> {
       }
 
       await db.update(policies).set({ deletedAt: new Date() }).where(eq(policies.id, existing.id));
+
+      return { ok: true };
+    },
+  );
+
+  // 4. COURSE & LESSON RESOURCES (PDFs, Guides, Attachments)
+  typed.post(
+    '/resources/presign',
+    {
+      schema: {
+        tags: ['Admin'],
+        summary: 'Generate a presigned S3/MinIO PUT URL for uploading a course or lesson resource',
+        security: [{ bearerAuth: [] }],
+        body: z.object({
+          targetType: z.enum(['course', 'lesson']),
+          targetId: z.string().uuid(),
+          fileName: z.string().min(1).max(200),
+          mimeType: z
+            .string()
+            .regex(/^(image|video)\/[a-zA-Z0-9.+-]+$|^application\/pdf$/, 'Unsupported MIME type'),
+        }),
+      },
+    },
+    async (request) => {
+      const safeName = request.body.fileName.replace(/[^a-zA-Z0-9._-]/g, '_');
+      const objectKey = `resources/${request.body.targetType}/${request.body.targetId}/${Date.now()}-${safeName}`;
+      const command = new PutObjectCommand({
+        Bucket: env.S3_BUCKET,
+        Key: objectKey,
+        ContentType: request.body.mimeType,
+      });
+      const uploadUrl = await getSignedUrl(
+        s3Client as unknown as Parameters<typeof getSignedUrl>[0],
+        command as unknown as Parameters<typeof getSignedUrl>[1],
+        { expiresIn: 900 },
+      );
+
+      return {
+        uploadUrl,
+        objectKey,
+        bucket: env.S3_BUCKET,
+      };
+    },
+  );
+
+  typed.post(
+    '/resources',
+    {
+      schema: {
+        tags: ['Admin'],
+        summary: 'Attach an uploaded resource file to a course or lesson',
+        security: [{ bearerAuth: [] }],
+        body: z.object({
+          targetType: z.enum(['course', 'lesson']),
+          targetId: z.string().uuid(),
+          title: z.string().min(1).max(200),
+          bucket: z.string().min(1).max(120),
+          objectKey: z.string().min(1).max(500),
+          fileName: z.string().min(1).max(200),
+          mimeType: z.string().min(1).max(120),
+          sizeBytes: z.number().int().min(0).optional(),
+        }),
+      },
+    },
+    async (request) => {
+      let internalTargetId: number | null = null;
+      if (request.body.targetType === 'course') {
+        const [c] = await db
+          .select({ id: courses.id })
+          .from(courses)
+          .where(and(eq(courses.publicId, request.body.targetId), isNull(courses.deletedAt)))
+          .limit(1);
+        internalTargetId = c?.id ?? null;
+      } else {
+        const [l] = await db
+          .select({ id: lessons.id })
+          .from(lessons)
+          .where(and(eq(lessons.publicId, request.body.targetId), isNull(lessons.deletedAt)))
+          .limit(1);
+        internalTargetId = l?.id ?? null;
+      }
+
+      if (!internalTargetId) {
+        throw new AppError(404, 'NOT_FOUND', 'Target course or lesson not found');
+      }
+
+      const [created] = await db
+        .insert(attachments)
+        .values({
+          targetType: request.body.targetType,
+          targetId: internalTargetId,
+          title: request.body.title.trim(),
+          bucket: request.body.bucket,
+          objectKey: request.body.objectKey,
+          fileName: request.body.fileName,
+          mimeType: request.body.mimeType,
+          sizeBytes: request.body.sizeBytes ?? null,
+          uploadedBy: request.authUser?.userId ?? null,
+        })
+        .returning();
+
+      return {
+        resource: {
+          id: created!.publicId,
+          title: created!.title ?? created!.fileName,
+          fileName: created!.fileName,
+          mimeType: created!.mimeType,
+        },
+      };
+    },
+  );
+
+  typed.delete(
+    '/resources/:resourceId',
+    {
+      schema: {
+        tags: ['Admin'],
+        summary: 'Remove a resource attachment from a course or lesson',
+        security: [{ bearerAuth: [] }],
+        params: z.object({ resourceId: z.string().uuid() }),
+      },
+    },
+    async (request) => {
+      const [existing] = await db
+        .select({ id: attachments.id })
+        .from(attachments)
+        .where(
+          and(eq(attachments.publicId, request.params.resourceId), isNull(attachments.deletedAt)),
+        )
+        .limit(1);
+
+      if (!existing) {
+        throw new AppError(404, 'NOT_FOUND', 'Resource not found');
+      }
+
+      await db
+        .update(attachments)
+        .set({ deletedAt: new Date() })
+        .where(eq(attachments.id, existing.id));
 
       return { ok: true };
     },
