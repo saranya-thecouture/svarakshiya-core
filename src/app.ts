@@ -15,6 +15,7 @@ import { env } from './config/env.js';
 import { db } from './db/index.js';
 import { AppError } from './lib/errors.js';
 import { apiPermissionGuard } from './lib/rbac.js';
+import { adminRoutes } from './modules/admin/admin.routes.js';
 import { attachmentsRoutes } from './modules/attachments/attachments.routes.js';
 import { authRoutes } from './modules/auth/auth.routes.js';
 import { communityRoutes } from './modules/community/community.routes.js';
@@ -82,6 +83,8 @@ export async function buildApp(): Promise<FastifyInstance> {
 
   await app.register(cors, {
     origin: env.CORS_ORIGIN.split(',').map((origin) => origin.trim()),
+    methods: ['GET', 'HEAD', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
+    allowedHeaders: ['Content-Type', 'Authorization'],
     credentials: true,
   });
 
@@ -159,6 +162,7 @@ export async function buildApp(): Promise<FastifyInstance> {
   await app.register(attachmentsRoutes, { prefix: '/api/v1/attachments' });
   await app.register(messagesRoutes, { prefix: '/api/v1/messages' });
   await app.register(notificationsRoutes, { prefix: '/api/v1/notifications' });
+  await app.register(adminRoutes, { prefix: '/api/v1/admin' });
 
   return app;
 }
