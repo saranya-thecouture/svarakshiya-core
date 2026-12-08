@@ -8,6 +8,7 @@ const ALL_ENV_ROLES = [
   { slug: 'gold', name: 'Gold Member', rank: 30, isSystem: true },
   { slug: 'platinum', name: 'Platinum Member', rank: 40, isSystem: true },
   { slug: 'diamond', name: 'Diamond Member', rank: 50, isSystem: true },
+  { slug: 'support', name: 'Support', rank: 60, isSystem: true },
   { slug: 'admin', name: 'Admin / Mentor', rank: 100, isSystem: true },
 ] as const;
 
@@ -26,6 +27,11 @@ const ALL_ENV_PERMISSIONS = [
     key: 'community:write',
     module: 'community',
     description: 'Create community posts, comments, likes, and send DMs',
+  },
+  {
+    key: 'support:respond',
+    module: 'support',
+    description: 'View and respond to learner support conversations',
   },
   { key: 'admin:access', module: 'admin', description: 'Access admin management APIs' },
 ] as const;
@@ -156,6 +162,12 @@ const ALL_ENV_API_PERMISSIONS = [
   {
     method: 'POST',
     routePattern: '/api/v1/messages/threads',
+    isPublic: false,
+    permissionKey: 'community:write',
+  },
+  {
+    method: 'POST',
+    routePattern: '/api/v1/messages/support',
     isPublic: false,
     permissionKey: 'community:write',
   },
@@ -405,6 +417,18 @@ async function seedAllEnv(): Promise<void> {
       await db
         .insert(rolePermissions)
         .values({ roleId, permissionId: permId })
+        .onConflictDoNothing();
+    }
+  }
+
+  const supportRoleId = roleIdBySlug.get('support');
+  if (supportRoleId) {
+    for (const key of [...learnerPerms, 'support:respond']) {
+      const permId = permIdByKey.get(key);
+      if (!permId) continue;
+      await db
+        .insert(rolePermissions)
+        .values({ roleId: supportRoleId, permissionId: permId })
         .onConflictDoNothing();
     }
   }

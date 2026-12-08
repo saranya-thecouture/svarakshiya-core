@@ -1,0 +1,867 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>SVARAKSHIYA — Support Chat DB &amp; Routing Architecture</title>
+    <style>
+      :root {
+        --bg: #0f172a;
+        --card: #1e293b;
+        --card-header: #334155;
+        --border: #334155;
+        --text: #f8fafc;
+        --muted: #94a3b8;
+        --pk: #f59e0b;
+        --fk: #38bdf8;
+        --uk: #a78bfa;
+        --accent: #22d3ee;
+        --success: #34d399;
+        --brand: #f472b6;
+      }
+      * {
+        box-sizing: border-box;
+      }
+      body {
+        margin: 0;
+        font-family:
+          Inter,
+          system-ui,
+          -apple-system,
+          Segoe UI,
+          Roboto,
+          sans-serif;
+        background: var(--bg);
+        color: var(--text);
+        line-height: 1.5;
+      }
+      header {
+        position: sticky;
+        top: 0;
+        z-index: 20;
+        display: flex;
+        flex-wrap: wrap;
+        gap: 12px;
+        align-items: center;
+        justify-content: space-between;
+        padding: 14px 24px;
+        background: rgba(15, 23, 42, 0.92);
+        backdrop-filter: blur(8px);
+        border-bottom: 1px solid var(--border);
+      }
+      header h1 {
+        margin: 0;
+        font-size: 16px;
+        font-weight: 600;
+      }
+      header p {
+        margin: 2px 0 0;
+        font-size: 12px;
+        color: var(--muted);
+      }
+      .controls {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 8px;
+        align-items: center;
+      }
+      .btn {
+        background: var(--card);
+        color: var(--text);
+        border: 1px solid var(--border);
+        border-radius: 6px;
+        padding: 6px 12px;
+        font-size: 12px;
+        font-weight: 500;
+        cursor: pointer;
+        transition: all 0.15s ease;
+      }
+      .btn:hover,
+      .btn.active {
+        border-color: var(--accent);
+        color: var(--accent);
+        background: rgba(34, 211, 238, 0.08);
+      }
+      main {
+        max-width: 1320px;
+        margin: 0 auto;
+        padding: 24px;
+      }
+      .panel {
+        display: none;
+      }
+      .panel.active {
+        display: block;
+      }
+      .grid-2 {
+        display: grid;
+        grid-template-columns: repeat(auto-fit, minmax(360px, 1fr));
+        gap: 18px;
+      }
+      .grid-3 {
+        display: grid;
+        grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
+        gap: 18px;
+      }
+      .card {
+        background: var(--card);
+        border: 1px solid var(--border);
+        border-radius: 10px;
+        overflow: hidden;
+        box-shadow: 0 8px 24px rgba(0, 0, 0, 0.25);
+      }
+      .card-head {
+        background: var(--card-header);
+        padding: 10px 14px;
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+      }
+      .card-head h2 {
+        margin: 0;
+        font-size: 13px;
+        font-weight: 600;
+        letter-spacing: 0.02em;
+      }
+      .pill {
+        font-size: 10px;
+        font-weight: 700;
+        padding: 2px 8px;
+        border-radius: 999px;
+        text-transform: uppercase;
+        letter-spacing: 0.04em;
+      }
+      .pill-cyan {
+        background: rgba(34, 211, 238, 0.15);
+        color: var(--accent);
+      }
+      .pill-amber {
+        background: rgba(245, 158, 11, 0.15);
+        color: var(--pk);
+      }
+      .pill-green {
+        background: rgba(52, 211, 153, 0.15);
+        color: var(--success);
+      }
+      .pill-pink {
+        background: rgba(244, 114, 182, 0.15);
+        color: var(--brand);
+      }
+      .pill-purple {
+        background: rgba(167, 139, 250, 0.15);
+        color: var(--uk);
+      }
+      .card-body {
+        padding: 14px;
+        font-size: 12.5px;
+      }
+      table {
+        width: 100%;
+        border-collapse: collapse;
+        font-size: 12px;
+      }
+      th,
+      td {
+        text-align: left;
+        padding: 7px 10px;
+        border-bottom: 1px solid rgba(148, 163, 184, 0.12);
+      }
+      th {
+        color: var(--muted);
+        font-weight: 600;
+        font-size: 11px;
+        text-transform: uppercase;
+        letter-spacing: 0.04em;
+      }
+      tr:last-child td {
+        border-bottom: none;
+      }
+      code {
+        font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+        font-size: 11.5px;
+        background: rgba(15, 23, 42, 0.7);
+        padding: 2px 5px;
+        border-radius: 4px;
+        color: var(--accent);
+      }
+      .k-pk {
+        color: var(--pk);
+        font-weight: 700;
+      }
+      .k-fk {
+        color: var(--fk);
+        font-weight: 700;
+      }
+      .k-uk {
+        color: var(--uk);
+        font-weight: 700;
+      }
+      .section-title {
+        margin: 24px 0 12px;
+        font-size: 14px;
+        font-weight: 600;
+        color: var(--accent);
+        display: flex;
+        align-items: center;
+        gap: 8px;
+      }
+      .section-title:first-child {
+        margin-top: 0;
+      }
+      .callout {
+        background: rgba(34, 211, 238, 0.06);
+        border: 1px solid rgba(34, 211, 238, 0.25);
+        border-radius: 8px;
+        padding: 12px 14px;
+        font-size: 12.5px;
+        margin-bottom: 18px;
+      }
+      .callout strong {
+        color: var(--accent);
+      }
+      .step-list {
+        list-style: none;
+        padding: 0;
+        margin: 0;
+        display: flex;
+        flex-direction: column;
+        gap: 10px;
+      }
+      .step-list li {
+        display: flex;
+        gap: 10px;
+        align-items: flex-start;
+        background: rgba(15, 23, 42, 0.55);
+        border: 1px solid rgba(148, 163, 184, 0.14);
+        border-radius: 8px;
+        padding: 10px 12px;
+      }
+      .step-num {
+        flex-shrink: 0;
+        width: 22px;
+        height: 22px;
+        border-radius: 999px;
+        background: var(--card-header);
+        color: var(--accent);
+        font-size: 11px;
+        font-weight: 700;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+      }
+      .flow-svg-wrap {
+        background: var(--card);
+        border: 1px solid var(--border);
+        border-radius: 10px;
+        padding: 16px;
+        overflow-x: auto;
+      }
+      .muted {
+        color: var(--muted);
+      }
+    </style>
+  </head>
+  <body>
+    <header>
+      <div>
+        <h1>SVARAKSHIYA — Support Chat DB &amp; Shared Role Routing</h1>
+        <p>
+          Zero-migration design reusing <code>conversations</code>,
+          <code>conversation_participants</code>, <code>messages</code>, <code>notifications</code>,
+          and RBAC (<code>support:respond</code>)
+        </p>
+      </div>
+      <div class="controls">
+        <button class="btn active" data-tab="storage">1. Storage &amp; Tables</button>
+        <button class="btn" data-tab="retrieval">2. Retrieval &amp; Visibility</button>
+        <button class="btn" data-tab="realtime">3. Send, Reply &amp; Broadcast</button>
+      </div>
+    </header>
+
+    <main>
+      <!-- TAB 1: STORAGE & TABLES -->
+      <section id="tab-storage" class="panel active">
+        <div class="callout">
+          <strong>Key Design Idea:</strong> No new tables or migrations were needed. A support chat
+          is stored in <code>conversations</code> with <code>kind = 'support'</code>. The learner
+          who started it is stored as a <code>'member'</code> participant, while any user holding
+          the <code>support:respond</code> permission (seeded on <code>support</code> and
+          <code>admin</code> roles) is dynamically granted visibility and reply access.
+        </div>
+
+        <h3 class="section-title">A. Sample Stored Rows for One Learner Support Thread</h3>
+        <div class="grid-2">
+          <div class="card">
+            <div class="card-head">
+              <h2>conversations</h2>
+              <span class="pill pill-cyan">1 row per learner</span>
+            </div>
+            <div class="card-body">
+              <table>
+                <thead>
+                  <tr>
+                    <th>Column</th>
+                    <th>Stored Value</th>
+                    <th>Notes</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr>
+                    <td><span class="k-pk">PK</span> id</td>
+                    <td><code>42</code></td>
+                    <td class="muted">Internal bigint</td>
+                  </tr>
+                  <tr>
+                    <td><span class="k-uk">UK</span> public_id</td>
+                    <td><code>7f3a...91c2</code></td>
+                    <td class="muted">Thread UUID exposed to API/UI</td>
+                  </tr>
+                  <tr>
+                    <td>kind</td>
+                    <td><code>'support'</code></td>
+                    <td class="muted">
+                      Separates from <code>'direct'</code> / <code>'group'</code>
+                    </td>
+                  </tr>
+                  <tr>
+                    <td>title</td>
+                    <td><code>'Svarakshiya Support'</code></td>
+                    <td class="muted">Default label</td>
+                  </tr>
+                  <tr>
+                    <td>last_message_at</td>
+                    <td><code>2026-12-08 15:45Z</code></td>
+                    <td class="muted">Used for thread sorting</td>
+                  </tr>
+                  <tr>
+                    <td>last_message_preview</td>
+                    <td><code>'Where is my Zoom link?'</code></td>
+                    <td class="muted">First 120 chars</td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-head">
+              <h2>conversation_participants</h2>
+              <span class="pill pill-purple">Requester + Lazy Support Rows</span>
+            </div>
+            <div class="card-body">
+              <table>
+                <thead>
+                  <tr>
+                    <th>user_id</th>
+                    <th>role</th>
+                    <th>last_read_at</th>
+                    <th>When Created</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr>
+                    <td><span class="k-fk">FK</span> 101 (Priya)</td>
+                    <td><code>'member'</code></td>
+                    <td><code>15:45Z</code></td>
+                    <td class="muted">Created on <code>POST /support</code></td>
+                  </tr>
+                  <tr>
+                    <td><span class="k-fk">FK</span> 12 (Agent A)</td>
+                    <td><code>'support'</code></td>
+                    <td><code>15:46Z</code></td>
+                    <td class="muted">Lazy-inserted on 1st read/reply</td>
+                  </tr>
+                  <tr>
+                    <td><span class="k-fk">FK</span> 15 (Agent B)</td>
+                    <td class="muted"><em>(no row yet)</em></td>
+                    <td class="muted"><em>null → unread</em></td>
+                    <td class="muted">Still sees thread via RBAC!</td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-head">
+              <h2>messages</h2>
+              <span class="pill pill-amber">Shared Timeline</span>
+            </div>
+            <div class="card-body">
+              <table>
+                <thead>
+                  <tr>
+                    <th>sender_id</th>
+                    <th>body</th>
+                    <th>How UI Renders</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr>
+                    <td><code>101</code> (Priya)</td>
+                    <td><code>Where is my Zoom link?</code></td>
+                    <td class="muted">Priya: right / Support: left (Priya)</td>
+                  </tr>
+                  <tr>
+                    <td><code>12</code> (Agent A)</td>
+                    <td><code>Sent to your email!</code></td>
+                    <td class="muted">Agent A: right / Priya &amp; Agent B: left (Agent A)</td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-head">
+              <h2>RBAC Tables (roles → role_permissions → permissions)</h2>
+              <span class="pill pill-green">Dynamic Access</span>
+            </div>
+            <div class="card-body">
+              <table>
+                <thead>
+                  <tr>
+                    <th>Role Slug</th>
+                    <th>Rank</th>
+                    <th>Key Permissions</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr>
+                    <td><code>bronze..diamond</code></td>
+                    <td>10–50</td>
+                    <td>
+                      <code>courses:read</code>, <code>community:read</code>,
+                      <code>community:write</code>
+                    </td>
+                  </tr>
+                  <tr>
+                    <td><code>support</code></td>
+                    <td>60</td>
+                    <td>Learner perms + <code>support:respond</code></td>
+                  </tr>
+                  <tr>
+                    <td><code>admin</code></td>
+                    <td>100</td>
+                    <td>All permissions (incl. <code>support:respond</code>)</td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- TAB 2: RETRIEVAL & VISIBILITY -->
+      <section id="tab-retrieval" class="panel">
+        <div class="callout">
+          <strong>Why ALL Support Role Users See Every Support Chat:</strong> Instead of
+          pre-inserting every Support user into <code>conversation_participants</code> (which breaks
+          if a new Support agent is hired later), <code>GET /api/v1/messages/threads</code> checks
+          <code>request.authUser.permissions.includes('support:respond')</code> and automatically
+          merges all <code>conversations</code> where <code>kind = 'support'</code>.
+        </div>
+
+        <div class="grid-2">
+          <div class="card">
+            <div class="card-head">
+              <h2>Learner Flow (No <code>support:respond</code>)</h2>
+              <span class="pill pill-pink">1-on-1 Private View</span>
+            </div>
+            <div class="card-body">
+              <ul class="step-list">
+                <li>
+                  <span class="step-num">1</span>
+                  <div>
+                    User clicks <strong>Support</strong> at the bottom of Community sidebar →
+                    frontend calls <code>POST /api/v1/messages/support</code>.
+                  </div>
+                </li>
+                <li>
+                  <span class="step-num">2</span>
+                  <div>
+                    Backend queries <code>conversations</code> joined with
+                    <code>conversation_participants</code> where <code>kind = 'support'</code>,
+                    <code>user_id = me</code>, and <code>role = 'member'</code>. Creates one if
+                    missing.
+                  </div>
+                </li>
+                <li>
+                  <span class="step-num">3</span>
+                  <div>
+                    <code>GET /threads</code> only returns conversations where the learner is a
+                    participant (so they <strong>never</strong> see other learners' support chats).
+                  </div>
+                </li>
+                <li>
+                  <span class="step-num">4</span>
+                  <div>
+                    Thread metadata is formatted as <code>name: "Svarakshiya Support"</code>,
+                    <code>role: "Support Team"</code>, <code>kind: "support"</code>.
+                  </div>
+                </li>
+              </ul>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-head">
+              <h2>Support Role / Admin Flow (<code>support:respond</code>)</h2>
+              <span class="pill pill-cyan">Shared Team Inbox</span>
+            </div>
+            <div class="card-body">
+              <ul class="step-list">
+                <li>
+                  <span class="step-num">1</span>
+                  <div>
+                    <code>GET /api/v1/messages/threads</code> sees
+                    <code>permissions.includes('support:respond')</code> → fetches
+                    <strong>all</strong> active <code>conversations</code> where
+                    <code>kind = 'support'</code>.
+                  </div>
+                </li>
+                <li>
+                  <span class="step-num">2</span>
+                  <div>
+                    Thread metadata resolves the <code>role = 'member'</code> participant so the
+                    Support agent sees the <strong>learner's name</strong> (e.g.
+                    <code>Priya Sharma</code>) and <code>role: "Support Request"</code>.
+                  </div>
+                </li>
+                <li>
+                  <span class="step-num">3</span>
+                  <div>
+                    <strong>Per-agent unread count:</strong> Looked up from that agent's
+                    <code>conversation_participants.last_read_at</code>. If the agent has no row
+                    yet, <code>last_read_at</code> is <code>null</code> so all messages from others
+                    count as unread.
+                  </div>
+                </li>
+                <li>
+                  <span class="step-num">4</span>
+                  <div>
+                    When an agent opens a thread, <code>POST /threads/:id/read</code> updates (or
+                    lazy-inserts) their <code>role = 'support'</code> row with
+                    <code>last_read_at = now()</code>, clearing unread only for that agent.
+                  </div>
+                </li>
+              </ul>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- TAB 3: SEND, REPLY & BROADCAST -->
+      <section id="tab-realtime" class="panel">
+        <div class="callout">
+          <strong>Live Multi-Agent Sync:</strong> Whenever any message is posted to a
+          <code>kind = 'support'</code> conversation, <code>getSupportResponderIds()</code> queries
+          all active users holding <code>support:respond</code> and broadcasts via WebSocket +
+          Notifications to all of them plus the learner.
+        </div>
+
+        <div class="flow-svg-wrap">
+          <svg
+            viewBox="0 0 1080 420"
+            width="100%"
+            height="auto"
+            role="img"
+            aria-label="Support chat message routing flow"
+          >
+            <defs>
+              <marker
+                id="arrow"
+                viewBox="0 0 10 10"
+                refX="9"
+                refY="5"
+                markerWidth="7"
+                markerHeight="7"
+                orient="auto-start-reverse"
+              >
+                <path d="M 0 1 L 10 5 L 0 9 z" fill="#22d3ee" />
+              </marker>
+              <marker
+                id="arrow-pink"
+                viewBox="0 0 10 10"
+                refX="9"
+                refY="5"
+                markerWidth="7"
+                markerHeight="7"
+                orient="auto-start-reverse"
+              >
+                <path d="M 0 1 L 10 5 L 0 9 z" fill="#f472b6" />
+              </marker>
+              <marker
+                id="arrow-green"
+                viewBox="0 0 10 10"
+                refX="9"
+                refY="5"
+                markerWidth="7"
+                markerHeight="7"
+                orient="auto-start-reverse"
+              >
+                <path d="M 0 1 L 10 5 L 0 9 z" fill="#34d399" />
+              </marker>
+            </defs>
+
+            <!-- Actor Boxes -->
+            <rect
+              x="24"
+              y="28"
+              width="210"
+              height="72"
+              rx="10"
+              fill="#1e293b"
+              stroke="#f472b6"
+              stroke-width="1.5"
+            />
+            <text
+              x="129"
+              y="58"
+              text-anchor="middle"
+              fill="#f8fafc"
+              font-size="13"
+              font-weight="700"
+            >
+              Learner (Priya)
+            </text>
+            <text x="129" y="78" text-anchor="middle" fill="#94a3b8" font-size="11">
+              participant role = 'member'
+            </text>
+
+            <rect
+              x="410"
+              y="28"
+              width="260"
+              height="86"
+              rx="10"
+              fill="#1e293b"
+              stroke="#22d3ee"
+              stroke-width="1.5"
+            />
+            <text
+              x="540"
+              y="54"
+              text-anchor="middle"
+              fill="#22d3ee"
+              font-size="13"
+              font-weight="700"
+            >
+              POST /threads/:id/messages
+            </text>
+            <text x="540" y="74" text-anchor="middle" fill="#f8fafc" font-size="11">
+              1. Insert row in messages
+            </text>
+            <text x="540" y="92" text-anchor="middle" fill="#94a3b8" font-size="11">
+              2. Upsert sender last_read_at
+            </text>
+
+            <rect
+              x="820"
+              y="28"
+              width="236"
+              height="86"
+              rx="10"
+              fill="#1e293b"
+              stroke="#34d399"
+              stroke-width="1.5"
+            />
+            <text
+              x="938"
+              y="54"
+              text-anchor="middle"
+              fill="#34d399"
+              font-size="13"
+              font-weight="700"
+            >
+              Support Team (RBAC)
+            </text>
+            <text x="938" y="74" text-anchor="middle" fill="#f8fafc" font-size="11">
+              All active users with
+            </text>
+            <text x="938" y="92" text-anchor="middle" fill="#94a3b8" font-size="11">
+              support:respond permission
+            </text>
+
+            <!-- Flow 1: Learner sends -->
+            <line
+              x1="234"
+              y1="64"
+              x2="404"
+              y2="64"
+              stroke="#f472b6"
+              stroke-width="2"
+              marker-end="url(#arrow-pink)"
+            />
+            <text
+              x="319"
+              y="54"
+              text-anchor="middle"
+              fill="#f472b6"
+              font-size="11"
+              font-weight="600"
+            >
+              Send message
+            </text>
+
+            <!-- Flow 2: Broadcast to all Support -->
+            <line
+              x1="670"
+              y1="64"
+              x2="814"
+              y2="64"
+              stroke="#22d3ee"
+              stroke-width="2"
+              marker-end="url(#arrow)"
+            />
+            <text
+              x="742"
+              y="52"
+              text-anchor="middle"
+              fill="#22d3ee"
+              font-size="11"
+              font-weight="600"
+            >
+              WS dm:created
+            </text>
+            <text x="742" y="80" text-anchor="middle" fill="#94a3b8" font-size="10">
+              + Notification
+            </text>
+
+            <!-- DB Box -->
+            <rect
+              x="370"
+              y="175"
+              width="340"
+              height="100"
+              rx="10"
+              fill="#0f172a"
+              stroke="#334155"
+              stroke-width="1.5"
+            />
+            <text
+              x="540"
+              y="202"
+              text-anchor="middle"
+              fill="#f59e0b"
+              font-size="13"
+              font-weight="700"
+            >
+              PostgreSQL (svarakshiya-core)
+            </text>
+            <text x="540" y="224" text-anchor="middle" fill="#f8fafc" font-size="11">
+              conversations (kind = 'support')
+            </text>
+            <text x="540" y="242" text-anchor="middle" fill="#94a3b8" font-size="11">
+              getSupportResponderIds() joins user_roles → role_permissions
+            </text>
+            <text x="540" y="260" text-anchor="middle" fill="#94a3b8" font-size="11">
+              notifications.link_path = '/community?view=support&amp;thread=...'
+            </text>
+
+            <line
+              x1="540"
+              y1="114"
+              x2="540"
+              y2="169"
+              stroke="#22d3ee"
+              stroke-width="1.5"
+              stroke-dasharray="4 3"
+              marker-end="url(#arrow)"
+            />
+
+            <!-- Support Reply Flow -->
+            <rect
+              x="820"
+              y="310"
+              width="236"
+              height="82"
+              rx="10"
+              fill="#1e293b"
+              stroke="#34d399"
+              stroke-width="1.5"
+            />
+            <text
+              x="938"
+              y="336"
+              text-anchor="middle"
+              fill="#34d399"
+              font-size="13"
+              font-weight="700"
+            >
+              Any Support Agent Replies
+            </text>
+            <text x="938" y="356" text-anchor="middle" fill="#f8fafc" font-size="11">
+              1st reply inserts participant
+            </text>
+            <text x="938" y="374" text-anchor="middle" fill="#94a3b8" font-size="11">
+              (role = 'support', last_read_at = now)
+            </text>
+
+            <rect
+              x="24"
+              y="310"
+              width="250"
+              height="82"
+              rx="10"
+              fill="#1e293b"
+              stroke="#f472b6"
+              stroke-width="1.5"
+            />
+            <text
+              x="149"
+              y="336"
+              text-anchor="middle"
+              fill="#f8fafc"
+              font-size="13"
+              font-weight="700"
+            >
+              Learner + Other Support Agents
+            </text>
+            <text x="149" y="356" text-anchor="middle" fill="#94a3b8" font-size="11">
+              Receive live WS dm:created
+            </text>
+            <text x="149" y="374" text-anchor="middle" fill="#94a3b8" font-size="11">
+              Learner gets "Svarakshiya Support replied"
+            </text>
+
+            <line
+              x1="820"
+              y1="351"
+              x2="280"
+              y2="351"
+              stroke="#34d399"
+              stroke-width="2"
+              marker-end="url(#arrow-green)"
+            />
+            <text
+              x="550"
+              y="340"
+              text-anchor="middle"
+              fill="#34d399"
+              font-size="11"
+              font-weight="600"
+            >
+              broadcastToUsers([...participants, ...supportIds])
+            </text>
+          </svg>
+        </div>
+      </section>
+    </main>
+
+    <script>
+      const btns = document.querySelectorAll('.btn[data-tab]');
+      const panels = document.querySelectorAll('.panel');
+      btns.forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const target = btn.getAttribute('data-tab');
+          btns.forEach((b) => b.classList.remove('active'));
+          panels.forEach((p) => p.classList.remove('active'));
+          btn.classList.add('active');
+          document.getElementById(`tab-${target}`)?.classList.add('active');
+        });
+      });
+    </script>
+  </body>
+</html>
