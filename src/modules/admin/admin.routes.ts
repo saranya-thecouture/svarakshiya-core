@@ -1,0 +1,1290 @@
+import { and, asc, eq, inArray, isNull } from 'drizzle-orm';
+import type { FastifyInstance } from 'fastify';
+import type { ZodTypeProvider } from 'fastify-type-provider-zod';
+import { z } from 'zod';
+import { db } from '../../db/index.js';
+import {
+  channels,
+  courses,
+  lessons,
+  modules,
+  policies,
+  roles,
+  sections,
+  type ChannelPolicyConfig,
+  type CourseMetadata,
+} from '../../db/schema.js';
+import { AppError } from '../../lib/errors.js';
+import { requireAuth } from '../../lib/rbac.js';
+
+function slugify(value: string): string {
+  const base = value
+    .toLowerCase()
+    .trim()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '');
+  return base || `item-${Date.now()}`;
+}
+
+const courseMetadataSchema = z
+  .object({
+    structure: z.string().optional(),
+    duration: z.string().optional(),
+    program: z.string().optional(),
+    cta: z.string().optional(),
+    action: z.enum(['start', 'continue', 'review', 'unlock']).optional(),
+    art: z.enum(['kurti', 'vault', 'blouse', 'sleeve', 'tape', 'boutique', 'collar']).optional(),
+    badge: z.string().optional(),
+    isNew: z.boolean().optional(),
+    price: z.string().optional(),
+    mentor: z.string().optional(),
+  })
+  .optional();
+
+const channelPolicyConfigSchema = z.object({
+  posting: z.object({
+    allowLearnerPosts: z.boolean(),
+    requireTitle: z.boolean(),
+    requireDescription: z.boolean(),
+    minDescriptionLength: z.number().int().min(0).optional(),
+    mediaRule: z.enum([
+      'none',
+      'optional',
+      'photo_only',
+      'photo_required',
+      'video_required',
+      'media_required',
+    ]),
+    maxAttachments: z.number().int().min(0).max(20).optional(),
+  }),
+  reactions: z.object({
+    allowLikes: z.boolean(),
+    allowComments: z.boolean(),
+    showLikeCount: z.boolean(),
+    showCommentCount: z.boolean(),
+  }),
+});
+
+export async function adminRoutes(app: FastifyInstance): Promise<void> {
+  app.addHook('preHandler', requireAuth);
+  const typed = app.withTypeProvider<ZodTypeProvider>();
+
+  // 1. ROLES (for tier dropdowns)
+  typed.get(
+    '/roles',
+    {
+      schema: {
+        tags: ['Admin'],
+        summary: 'List all active roles for tier rank selection',
+        security: [{ bearerAuth: [] }],
+      },
+    },
+    async () => {
+      const rows = await db
+        .select({
+          id: roles.slug,
+          slug: roles.slug,
+          name: roles.name,
+          rank: roles.rank,
+        })
+        .from(roles)
+        .where(isNull(roles.deletedAt))
+        .orderBy(asc(roles.rank), asc(roles.id));
+      return { roles: rows };
+    },
+  );
+
+  // 2. COURSES MANAGEMENT
+  typed.get(
+    '/courses',
+    {
+      schema: {
+        tags: ['Admin'],
+        summary: 'List all courses, modules, and lessons for admin management',
+        security: [{ bearerAuth: [] }],
+      },
+    },
+    async () => {
+      const courseRows = await db
+        .select()
+        .from(courses)
+        .where(isNull(courses.deletedAt))
+        .orderBy(asc(courses.id));
+
+      const courseIds = courseRows.map((c) => c.id);
+      const moduleRows =
+        courseIds.length > 0
+          ? await db
+              .select()
+              .from(modules)
+              .where(and(inArray(modules.courseId, courseIds), isNull(modules.deletedAt)))
+              .orderBy(asc(modules.position), asc(modules.id))
+          : [];
+
+      const moduleIds = moduleRows.map((m) => m.id);
+      const lessonRows =
+        moduleIds.length > 0
+          ? await db
+              .select()
+              .from(lessons)
+              .where(and(inArray(lessons.moduleId, moduleIds), isNull(lessons.deletedAt)))
+              .orderBy(asc(lessons.position), asc(lessons.id))
+          : [];
+
+      const lessonsByModule = new Map<number, typeof lessonRows>();
+      for (const l of lessonRows) {
+        const list = lessonsByModule.get(l.moduleId) ?? [];
+        list.push(l);
+        lessonsByModule.set(l.moduleId, list);
+      }
+
+      const modulesByCourse = new Map<
+        number,
+        {
+          id: string;
+          title: string;
+          description: string | null;
+          position: number;
+          lessons: {
+            id: string;
+            title: string;
+            description: string | null;
+            durationSeconds: number;
+            practicePrompt: string | null;
+            videoProviderId: string | null;
+            isFreePreview: boolean;
+            position: number;
+          }[];
+        }[]
+      >();
+
+      for (const m of moduleRows) {
+        const list = modulesByCourse.get(m.courseId) ?? [];
+        const modLessons = lessonsByModule.get(m.id) ?? [];
+        list.push({
+          id: m.publicId,
+          title: m.title,
+          description: m.description,
+          position: m.position,
+          lessons: modLessons.map((l) => ({
+            id: l.publicId,
+            title: l.title,
+            description: l.description,
+            durationSeconds: l.durationSeconds,
+            practicePrompt: l.practicePrompt,
+            videoProviderId: l.videoProviderId,
+            isFreePreview: l.isFreePreview,
+            position: l.position,
+          })),
+        });
+        modulesByCourse.set(m.courseId, list);
+      }
+
+      return {
+        courses: courseRows.map((c) => ({
+          id: c.publicId,
+          slug: c.slug,
+          title: c.title,
+          description: c.description,
+          minRoleRank: c.minRoleRank,
+          status: c.status,
+          metadata: c.metadata ?? {},
+          modules: modulesByCourse.get(c.id) ?? [],
+        })),
+      };
+    },
+  );
+
+  typed.post(
+    '/courses',
+    {
+      schema: {
+        tags: ['Admin'],
+        summary: 'Create a new course',
+        security: [{ bearerAuth: [] }],
+        body: z.object({
+          title: z.string().min(1).max(200),
+          slug: z.string().min(1).max(160).optional(),
+          description: z.string().nullable().optional(),
+          minRoleRank: z.number().int().min(0).default(10),
+          status: z.enum(['draft', 'published', 'archived']).default('published'),
+          metadata: courseMetadataSchema,
+        }),
+      },
+    },
+    async (request) => {
+      const slug = slugify(request.body.slug ?? request.body.title);
+      const [existing] = await db
+        .select({ id: courses.id })
+        .from(courses)
+        .where(and(eq(courses.slug, slug), isNull(courses.deletedAt)))
+        .limit(1);
+
+      const finalSlug = existing ? `${slug}-${Date.now().toString(36)}` : slug;
+      const [created] = await db
+        .insert(courses)
+        .values({
+          title: request.body.title.trim(),
+          slug: finalSlug,
+          description: request.body.description ?? null,
+          minRoleRank: request.body.minRoleRank,
+          status: request.body.status,
+          metadata: (request.body.metadata ?? { art: 'kurti' }) as CourseMetadata,
+        })
+        .returning();
+
+      return {
+        course: {
+          id: created!.publicId,
+          slug: created!.slug,
+          title: created!.title,
+          description: created!.description,
+          minRoleRank: created!.minRoleRank,
+          status: created!.status,
+          metadata: created!.metadata ?? {},
+          modules: [],
+        },
+      };
+    },
+  );
+
+  typed.patch(
+    '/courses/:courseId',
+    {
+      schema: {
+        tags: ['Admin'],
+        summary: 'Update course details, tier, status, or metadata',
+        security: [{ bearerAuth: [] }],
+        params: z.object({ courseId: z.string().uuid() }),
+        body: z.object({
+          title: z.string().min(1).max(200).optional(),
+          slug: z.string().min(1).max(160).optional(),
+          description: z.string().nullable().optional(),
+          minRoleRank: z.number().int().min(0).optional(),
+          status: z.enum(['draft', 'published', 'archived']).optional(),
+          metadata: courseMetadataSchema,
+        }),
+      },
+    },
+    async (request) => {
+      const [existing] = await db
+        .select()
+        .from(courses)
+        .where(and(eq(courses.publicId, request.params.courseId), isNull(courses.deletedAt)))
+        .limit(1);
+
+      if (!existing) {
+        throw new AppError(404, 'NOT_FOUND', 'Course not found');
+      }
+
+      const nextMeta = request.body.metadata
+        ? ({ ...(existing.metadata ?? {}), ...request.body.metadata } as CourseMetadata)
+        : existing.metadata;
+
+      const [updated] = await db
+        .update(courses)
+        .set({
+          title: request.body.title?.trim() ?? existing.title,
+          slug: request.body.slug ? slugify(request.body.slug) : existing.slug,
+          description:
+            request.body.description !== undefined
+              ? request.body.description
+              : existing.description,
+          minRoleRank: request.body.minRoleRank ?? existing.minRoleRank,
+          status: request.body.status ?? existing.status,
+          metadata: nextMeta,
+        })
+        .where(eq(courses.id, existing.id))
+        .returning();
+
+      return {
+        course: {
+          id: updated!.publicId,
+          slug: updated!.slug,
+          title: updated!.title,
+          description: updated!.description,
+          minRoleRank: updated!.minRoleRank,
+          status: updated!.status,
+          metadata: updated!.metadata ?? {},
+        },
+      };
+    },
+  );
+
+  typed.delete(
+    '/courses/:courseId',
+    {
+      schema: {
+        tags: ['Admin'],
+        summary: 'Soft-delete a course',
+        security: [{ bearerAuth: [] }],
+        params: z.object({ courseId: z.string().uuid() }),
+      },
+    },
+    async (request) => {
+      const [existing] = await db
+        .select({ id: courses.id })
+        .from(courses)
+        .where(and(eq(courses.publicId, request.params.courseId), isNull(courses.deletedAt)))
+        .limit(1);
+
+      if (!existing) {
+        throw new AppError(404, 'NOT_FOUND', 'Course not found');
+      }
+
+      await db.update(courses).set({ deletedAt: new Date() }).where(eq(courses.id, existing.id));
+
+      return { ok: true };
+    },
+  );
+
+  // MODULES CRUD
+  typed.post(
+    '/courses/:courseId/modules',
+    {
+      schema: {
+        tags: ['Admin'],
+        summary: 'Create a module inside a course',
+        security: [{ bearerAuth: [] }],
+        params: z.object({ courseId: z.string().uuid() }),
+        body: z.object({
+          title: z.string().min(1).max(200),
+          description: z.string().nullable().optional(),
+          position: z.number().int().min(0).optional(),
+        }),
+      },
+    },
+    async (request) => {
+      const [courseRow] = await db
+        .select({ id: courses.id })
+        .from(courses)
+        .where(and(eq(courses.publicId, request.params.courseId), isNull(courses.deletedAt)))
+        .limit(1);
+
+      if (!courseRow) {
+        throw new AppError(404, 'NOT_FOUND', 'Course not found');
+      }
+
+      const existingMods = await db
+        .select({ position: modules.position })
+        .from(modules)
+        .where(and(eq(modules.courseId, courseRow.id), isNull(modules.deletedAt)));
+      const nextPos =
+        request.body.position ??
+        (existingMods.length > 0 ? Math.max(...existingMods.map((m) => m.position)) + 1 : 0);
+
+      const [created] = await db
+        .insert(modules)
+        .values({
+          courseId: courseRow.id,
+          title: request.body.title.trim(),
+          description: request.body.description ?? null,
+          position: nextPos,
+        })
+        .returning();
+
+      return {
+        module: {
+          id: created!.publicId,
+          title: created!.title,
+          description: created!.description,
+          position: created!.position,
+          lessons: [],
+        },
+      };
+    },
+  );
+
+  typed.patch(
+    '/modules/:moduleId',
+    {
+      schema: {
+        tags: ['Admin'],
+        summary: 'Update a module',
+        security: [{ bearerAuth: [] }],
+        params: z.object({ moduleId: z.string().uuid() }),
+        body: z.object({
+          title: z.string().min(1).max(200).optional(),
+          description: z.string().nullable().optional(),
+          position: z.number().int().min(0).optional(),
+        }),
+      },
+    },
+    async (request) => {
+      const [existing] = await db
+        .select()
+        .from(modules)
+        .where(and(eq(modules.publicId, request.params.moduleId), isNull(modules.deletedAt)))
+        .limit(1);
+
+      if (!existing) {
+        throw new AppError(404, 'NOT_FOUND', 'Module not found');
+      }
+
+      const [updated] = await db
+        .update(modules)
+        .set({
+          title: request.body.title?.trim() ?? existing.title,
+          description:
+            request.body.description !== undefined
+              ? request.body.description
+              : existing.description,
+          position: request.body.position ?? existing.position,
+        })
+        .where(eq(modules.id, existing.id))
+        .returning();
+
+      return {
+        module: {
+          id: updated!.publicId,
+          title: updated!.title,
+          description: updated!.description,
+          position: updated!.position,
+        },
+      };
+    },
+  );
+
+  typed.delete(
+    '/modules/:moduleId',
+    {
+      schema: {
+        tags: ['Admin'],
+        summary: 'Soft-delete a module',
+        security: [{ bearerAuth: [] }],
+        params: z.object({ moduleId: z.string().uuid() }),
+      },
+    },
+    async (request) => {
+      const [existing] = await db
+        .select({ id: modules.id })
+        .from(modules)
+        .where(and(eq(modules.publicId, request.params.moduleId), isNull(modules.deletedAt)))
+        .limit(1);
+
+      if (!existing) {
+        throw new AppError(404, 'NOT_FOUND', 'Module not found');
+      }
+
+      await db.update(modules).set({ deletedAt: new Date() }).where(eq(modules.id, existing.id));
+
+      return { ok: true };
+    },
+  );
+
+  typed.patch(
+    '/courses/:courseId/modules/reorder',
+    {
+      schema: {
+        tags: ['Admin'],
+        summary: 'Reorder modules inside a course',
+        security: [{ bearerAuth: [] }],
+        params: z.object({ courseId: z.string().uuid() }),
+        body: z.object({ moduleIds: z.array(z.string().uuid()).min(1) }),
+      },
+    },
+    async (request) => {
+      const [courseRow] = await db
+        .select({ id: courses.id })
+        .from(courses)
+        .where(and(eq(courses.publicId, request.params.courseId), isNull(courses.deletedAt)))
+        .limit(1);
+
+      if (!courseRow) {
+        throw new AppError(404, 'NOT_FOUND', 'Course not found');
+      }
+
+      await Promise.all(
+        request.body.moduleIds.map((modPublicId, index) =>
+          db
+            .update(modules)
+            .set({ position: index })
+            .where(
+              and(
+                eq(modules.publicId, modPublicId),
+                eq(modules.courseId, courseRow.id),
+                isNull(modules.deletedAt),
+              ),
+            ),
+        ),
+      );
+
+      return { ok: true };
+    },
+  );
+
+  // LESSONS CRUD
+  typed.post(
+    '/modules/:moduleId/lessons',
+    {
+      schema: {
+        tags: ['Admin'],
+        summary: 'Create a lesson inside a module',
+        security: [{ bearerAuth: [] }],
+        params: z.object({ moduleId: z.string().uuid() }),
+        body: z.object({
+          title: z.string().min(1).max(200),
+          description: z.string().nullable().optional(),
+          durationSeconds: z.number().int().min(0).default(0),
+          practicePrompt: z.string().nullable().optional(),
+          isFreePreview: z.boolean().default(false),
+          position: z.number().int().min(0).optional(),
+        }),
+      },
+    },
+    async (request) => {
+      const [moduleRow] = await db
+        .select({ id: modules.id })
+        .from(modules)
+        .where(and(eq(modules.publicId, request.params.moduleId), isNull(modules.deletedAt)))
+        .limit(1);
+
+      if (!moduleRow) {
+        throw new AppError(404, 'NOT_FOUND', 'Module not found');
+      }
+
+      const existingLessons = await db
+        .select({ position: lessons.position })
+        .from(lessons)
+        .where(and(eq(lessons.moduleId, moduleRow.id), isNull(lessons.deletedAt)));
+      const nextPos =
+        request.body.position ??
+        (existingLessons.length > 0 ? Math.max(...existingLessons.map((l) => l.position)) + 1 : 0);
+
+      const [created] = await db
+        .insert(lessons)
+        .values({
+          moduleId: moduleRow.id,
+          title: request.body.title.trim(),
+          description: request.body.description ?? null,
+          durationSeconds: request.body.durationSeconds,
+          practicePrompt: request.body.practicePrompt ?? null,
+          isFreePreview: request.body.isFreePreview,
+          position: nextPos,
+        })
+        .returning();
+
+      return {
+        lesson: {
+          id: created!.publicId,
+          title: created!.title,
+          description: created!.description,
+          durationSeconds: created!.durationSeconds,
+          practicePrompt: created!.practicePrompt,
+          videoProviderId: created!.videoProviderId,
+          isFreePreview: created!.isFreePreview,
+          position: created!.position,
+        },
+      };
+    },
+  );
+
+  typed.patch(
+    '/lessons/:lessonId',
+    {
+      schema: {
+        tags: ['Admin'],
+        summary: 'Update a lesson',
+        security: [{ bearerAuth: [] }],
+        params: z.object({ lessonId: z.string().uuid() }),
+        body: z.object({
+          moduleId: z.string().uuid().optional(),
+          title: z.string().min(1).max(200).optional(),
+          description: z.string().nullable().optional(),
+          durationSeconds: z.number().int().min(0).optional(),
+          practicePrompt: z.string().nullable().optional(),
+          isFreePreview: z.boolean().optional(),
+          position: z.number().int().min(0).optional(),
+        }),
+      },
+    },
+    async (request) => {
+      const [existing] = await db
+        .select()
+        .from(lessons)
+        .where(and(eq(lessons.publicId, request.params.lessonId), isNull(lessons.deletedAt)))
+        .limit(1);
+
+      if (!existing) {
+        throw new AppError(404, 'NOT_FOUND', 'Lesson not found');
+      }
+
+      let nextModuleId = existing.moduleId;
+      let nextPosition = request.body.position ?? existing.position;
+      if (request.body.moduleId) {
+        const [targetMod] = await db
+          .select({ id: modules.id })
+          .from(modules)
+          .where(and(eq(modules.publicId, request.body.moduleId), isNull(modules.deletedAt)))
+          .limit(1);
+        if (!targetMod) {
+          throw new AppError(404, 'NOT_FOUND', 'Target module not found');
+        }
+        if (targetMod.id !== existing.moduleId) {
+          nextModuleId = targetMod.id;
+          const targetLessons = await db
+            .select({ position: lessons.position })
+            .from(lessons)
+            .where(and(eq(lessons.moduleId, targetMod.id), isNull(lessons.deletedAt)));
+          nextPosition =
+            request.body.position ??
+            (targetLessons.length > 0 ? Math.max(...targetLessons.map((l) => l.position)) + 1 : 0);
+        }
+      }
+
+      const [updated] = await db
+        .update(lessons)
+        .set({
+          moduleId: nextModuleId,
+          title: request.body.title?.trim() ?? existing.title,
+          description:
+            request.body.description !== undefined
+              ? request.body.description
+              : existing.description,
+          durationSeconds: request.body.durationSeconds ?? existing.durationSeconds,
+          practicePrompt:
+            request.body.practicePrompt !== undefined
+              ? request.body.practicePrompt
+              : existing.practicePrompt,
+          isFreePreview: request.body.isFreePreview ?? existing.isFreePreview,
+          position: nextPosition,
+        })
+        .where(eq(lessons.id, existing.id))
+        .returning();
+
+      return {
+        lesson: {
+          id: updated!.publicId,
+          title: updated!.title,
+          description: updated!.description,
+          durationSeconds: updated!.durationSeconds,
+          practicePrompt: updated!.practicePrompt,
+          videoProviderId: updated!.videoProviderId,
+          isFreePreview: updated!.isFreePreview,
+          position: updated!.position,
+        },
+      };
+    },
+  );
+
+  typed.delete(
+    '/lessons/:lessonId',
+    {
+      schema: {
+        tags: ['Admin'],
+        summary: 'Soft-delete a lesson',
+        security: [{ bearerAuth: [] }],
+        params: z.object({ lessonId: z.string().uuid() }),
+      },
+    },
+    async (request) => {
+      const [existing] = await db
+        .select({ id: lessons.id })
+        .from(lessons)
+        .where(and(eq(lessons.publicId, request.params.lessonId), isNull(lessons.deletedAt)))
+        .limit(1);
+
+      if (!existing) {
+        throw new AppError(404, 'NOT_FOUND', 'Lesson not found');
+      }
+
+      await db.update(lessons).set({ deletedAt: new Date() }).where(eq(lessons.id, existing.id));
+
+      return { ok: true };
+    },
+  );
+
+  typed.patch(
+    '/modules/:moduleId/lessons/reorder',
+    {
+      schema: {
+        tags: ['Admin'],
+        summary: 'Reorder lessons inside a module',
+        security: [{ bearerAuth: [] }],
+        params: z.object({ moduleId: z.string().uuid() }),
+        body: z.object({ lessonIds: z.array(z.string().uuid()).min(1) }),
+      },
+    },
+    async (request) => {
+      const [moduleRow] = await db
+        .select({ id: modules.id })
+        .from(modules)
+        .where(and(eq(modules.publicId, request.params.moduleId), isNull(modules.deletedAt)))
+        .limit(1);
+
+      if (!moduleRow) {
+        throw new AppError(404, 'NOT_FOUND', 'Module not found');
+      }
+
+      await Promise.all(
+        request.body.lessonIds.map((lessonPublicId, index) =>
+          db
+            .update(lessons)
+            .set({ position: index })
+            .where(
+              and(
+                eq(lessons.publicId, lessonPublicId),
+                eq(lessons.moduleId, moduleRow.id),
+                isNull(lessons.deletedAt),
+              ),
+            ),
+        ),
+      );
+
+      return { ok: true };
+    },
+  );
+
+  // 3. COMMUNITY MANAGEMENT (Sections, Channels, Policies)
+  typed.get(
+    '/community',
+    {
+      schema: {
+        tags: ['Admin'],
+        summary: 'List all sections, channels, and policies for admin management',
+        security: [{ bearerAuth: [] }],
+      },
+    },
+    async () => {
+      const [sectionRows, channelRows, policyRows] = await Promise.all([
+        db
+          .select()
+          .from(sections)
+          .where(isNull(sections.deletedAt))
+          .orderBy(asc(sections.position), asc(sections.id)),
+        db
+          .select()
+          .from(channels)
+          .where(isNull(channels.deletedAt))
+          .orderBy(asc(channels.position), asc(channels.id)),
+        db
+          .select()
+          .from(policies)
+          .where(and(eq(policies.policyType, 'channel'), isNull(policies.deletedAt)))
+          .orderBy(asc(policies.id)),
+      ]);
+
+      const policyById = new Map(policyRows.map((p) => [p.id, p]));
+      const channelsBySection = new Map<number, typeof channelRows>();
+      for (const ch of channelRows) {
+        const list = channelsBySection.get(ch.sectionId) ?? [];
+        list.push(ch);
+        channelsBySection.set(ch.sectionId, list);
+      }
+
+      return {
+        sections: sectionRows.map((s) => ({
+          id: s.publicId,
+          slug: s.slug,
+          name: s.name,
+          tag: s.tag,
+          hasNew: s.hasNew,
+          visibility: s.visibility,
+          minRoleRank: s.minRoleRank,
+          position: s.position,
+          channels: (channelsBySection.get(s.id) ?? []).map((ch) => {
+            const pol = ch.policyId ? policyById.get(ch.policyId) : undefined;
+            return {
+              id: ch.publicId,
+              sectionId: s.publicId,
+              slug: ch.slug,
+              name: ch.name,
+              description: ch.description,
+              minRoleRank: ch.minRoleRank,
+              minWriteRoleRank: ch.minWriteRoleRank,
+              position: ch.position,
+              policyId: pol?.publicId ?? null,
+              policyName: pol?.name ?? null,
+            };
+          }),
+        })),
+        policies: policyRows.map((p) => ({
+          id: p.publicId,
+          slug: p.slug,
+          name: p.name,
+          description: p.description,
+          policyType: p.policyType,
+          config: p.config,
+        })),
+      };
+    },
+  );
+
+  // SECTIONS CRUD
+  typed.post(
+    '/community/sections',
+    {
+      schema: {
+        tags: ['Admin'],
+        summary: 'Create a community section',
+        security: [{ bearerAuth: [] }],
+        body: z.object({
+          name: z.string().min(1).max(160),
+          slug: z.string().min(1).max(160).optional(),
+          tag: z.string().max(40).nullable().optional(),
+          hasNew: z.boolean().default(false),
+          visibility: z.enum(['rank', 'permission', 'public']).default('rank'),
+          minRoleRank: z.number().int().min(0).default(10),
+          position: z.number().int().min(0).optional(),
+        }),
+      },
+    },
+    async (request) => {
+      const baseSlug = slugify(request.body.slug ?? request.body.name);
+      const [dup] = await db
+        .select({ id: sections.id })
+        .from(sections)
+        .where(and(eq(sections.slug, baseSlug), isNull(sections.deletedAt)))
+        .limit(1);
+
+      const existingSections = await db
+        .select({ position: sections.position })
+        .from(sections)
+        .where(isNull(sections.deletedAt));
+      const nextPos =
+        request.body.position ??
+        (existingSections.length > 0
+          ? Math.max(...existingSections.map((s) => s.position)) + 1
+          : 0);
+
+      const [created] = await db
+        .insert(sections)
+        .values({
+          name: request.body.name.trim(),
+          slug: dup ? `${baseSlug}-${Date.now().toString(36)}` : baseSlug,
+          tag: request.body.tag ?? null,
+          hasNew: request.body.hasNew,
+          visibility: request.body.visibility,
+          minRoleRank: request.body.minRoleRank,
+          position: nextPos,
+        })
+        .returning();
+
+      return {
+        section: {
+          id: created!.publicId,
+          slug: created!.slug,
+          name: created!.name,
+          tag: created!.tag,
+          hasNew: created!.hasNew,
+          visibility: created!.visibility,
+          minRoleRank: created!.minRoleRank,
+          position: created!.position,
+          channels: [],
+        },
+      };
+    },
+  );
+
+  typed.patch(
+    '/community/sections/:sectionId',
+    {
+      schema: {
+        tags: ['Admin'],
+        summary: 'Update a community section',
+        security: [{ bearerAuth: [] }],
+        params: z.object({ sectionId: z.string().uuid() }),
+        body: z.object({
+          name: z.string().min(1).max(160).optional(),
+          tag: z.string().max(40).nullable().optional(),
+          hasNew: z.boolean().optional(),
+          visibility: z.enum(['rank', 'permission', 'public']).optional(),
+          minRoleRank: z.number().int().min(0).optional(),
+          position: z.number().int().min(0).optional(),
+        }),
+      },
+    },
+    async (request) => {
+      const [existing] = await db
+        .select()
+        .from(sections)
+        .where(and(eq(sections.publicId, request.params.sectionId), isNull(sections.deletedAt)))
+        .limit(1);
+
+      if (!existing) {
+        throw new AppError(404, 'NOT_FOUND', 'Section not found');
+      }
+
+      const [updated] = await db
+        .update(sections)
+        .set({
+          name: request.body.name?.trim() ?? existing.name,
+          tag: request.body.tag !== undefined ? request.body.tag : existing.tag,
+          hasNew: request.body.hasNew ?? existing.hasNew,
+          visibility: request.body.visibility ?? existing.visibility,
+          minRoleRank: request.body.minRoleRank ?? existing.minRoleRank,
+          position: request.body.position ?? existing.position,
+        })
+        .where(eq(sections.id, existing.id))
+        .returning();
+
+      return {
+        section: {
+          id: updated!.publicId,
+          slug: updated!.slug,
+          name: updated!.name,
+          tag: updated!.tag,
+          hasNew: updated!.hasNew,
+          visibility: updated!.visibility,
+          minRoleRank: updated!.minRoleRank,
+          position: updated!.position,
+        },
+      };
+    },
+  );
+
+  typed.delete(
+    '/community/sections/:sectionId',
+    {
+      schema: {
+        tags: ['Admin'],
+        summary: 'Soft-delete a community section',
+        security: [{ bearerAuth: [] }],
+        params: z.object({ sectionId: z.string().uuid() }),
+      },
+    },
+    async (request) => {
+      const [existing] = await db
+        .select({ id: sections.id })
+        .from(sections)
+        .where(and(eq(sections.publicId, request.params.sectionId), isNull(sections.deletedAt)))
+        .limit(1);
+
+      if (!existing) {
+        throw new AppError(404, 'NOT_FOUND', 'Section not found');
+      }
+
+      await db.update(sections).set({ deletedAt: new Date() }).where(eq(sections.id, existing.id));
+
+      return { ok: true };
+    },
+  );
+
+  // CHANNELS CRUD
+  typed.post(
+    '/community/channels',
+    {
+      schema: {
+        tags: ['Admin'],
+        summary: 'Create a channel inside a section and optionally assign a policy',
+        security: [{ bearerAuth: [] }],
+        body: z.object({
+          sectionId: z.string().uuid(),
+          name: z.string().min(1).max(160),
+          slug: z.string().min(1).max(160).optional(),
+          description: z.string().max(500).default(''),
+          policyId: z.string().uuid().nullable().optional(),
+          minRoleRank: z.number().int().min(0).default(10),
+          minWriteRoleRank: z.number().int().min(0).default(10),
+          position: z.number().int().min(0).optional(),
+        }),
+      },
+    },
+    async (request) => {
+      const [sectionRow] = await db
+        .select({ id: sections.id, publicId: sections.publicId })
+        .from(sections)
+        .where(and(eq(sections.publicId, request.body.sectionId), isNull(sections.deletedAt)))
+        .limit(1);
+
+      if (!sectionRow) {
+        throw new AppError(404, 'NOT_FOUND', 'Section not found');
+      }
+
+      let resolvedPolicyId: number | null = null;
+      let policyName: string | null = null;
+      if (request.body.policyId) {
+        const [pol] = await db
+          .select({ id: policies.id, name: policies.name })
+          .from(policies)
+          .where(and(eq(policies.publicId, request.body.policyId), isNull(policies.deletedAt)))
+          .limit(1);
+        if (!pol) {
+          throw new AppError(404, 'NOT_FOUND', 'Policy not found');
+        }
+        resolvedPolicyId = pol.id;
+        policyName = pol.name;
+      }
+
+      const baseSlug = slugify(request.body.slug ?? request.body.name);
+      const [dup] = await db
+        .select({ id: channels.id })
+        .from(channels)
+        .where(and(eq(channels.slug, baseSlug), isNull(channels.deletedAt)))
+        .limit(1);
+
+      const existingChannels = await db
+        .select({ position: channels.position })
+        .from(channels)
+        .where(and(eq(channels.sectionId, sectionRow.id), isNull(channels.deletedAt)));
+      const nextPos =
+        request.body.position ??
+        (existingChannels.length > 0
+          ? Math.max(...existingChannels.map((c) => c.position)) + 1
+          : 0);
+
+      const [created] = await db
+        .insert(channels)
+        .values({
+          sectionId: sectionRow.id,
+          policyId: resolvedPolicyId,
+          name: request.body.name.trim(),
+          slug: dup ? `${baseSlug}-${Date.now().toString(36)}` : baseSlug,
+          description: request.body.description,
+          minRoleRank: request.body.minRoleRank,
+          minWriteRoleRank: request.body.minWriteRoleRank,
+          position: nextPos,
+        })
+        .returning();
+
+      return {
+        channel: {
+          id: created!.publicId,
+          sectionId: sectionRow.publicId,
+          slug: created!.slug,
+          name: created!.name,
+          description: created!.description,
+          minRoleRank: created!.minRoleRank,
+          minWriteRoleRank: created!.minWriteRoleRank,
+          position: created!.position,
+          policyId: request.body.policyId ?? null,
+          policyName,
+        },
+      };
+    },
+  );
+
+  typed.patch(
+    '/community/channels/:channelId',
+    {
+      schema: {
+        tags: ['Admin'],
+        summary: 'Update a channel (section, policy, tiers, name, description)',
+        security: [{ bearerAuth: [] }],
+        params: z.object({ channelId: z.string().uuid() }),
+        body: z.object({
+          sectionId: z.string().uuid().optional(),
+          name: z.string().min(1).max(160).optional(),
+          description: z.string().max(500).optional(),
+          policyId: z.string().uuid().nullable().optional(),
+          minRoleRank: z.number().int().min(0).optional(),
+          minWriteRoleRank: z.number().int().min(0).optional(),
+          position: z.number().int().min(0).optional(),
+        }),
+      },
+    },
+    async (request) => {
+      const [existing] = await db
+        .select()
+        .from(channels)
+        .where(and(eq(channels.publicId, request.params.channelId), isNull(channels.deletedAt)))
+        .limit(1);
+
+      if (!existing) {
+        throw new AppError(404, 'NOT_FOUND', 'Channel not found');
+      }
+
+      let nextSectionId = existing.sectionId;
+      if (request.body.sectionId) {
+        const [sec] = await db
+          .select({ id: sections.id })
+          .from(sections)
+          .where(and(eq(sections.publicId, request.body.sectionId), isNull(sections.deletedAt)))
+          .limit(1);
+        if (!sec) throw new AppError(404, 'NOT_FOUND', 'Target section not found');
+        nextSectionId = sec.id;
+      }
+
+      let nextPolicyId = existing.policyId;
+      if (request.body.policyId !== undefined) {
+        if (request.body.policyId === null) {
+          nextPolicyId = null;
+        } else {
+          const [pol] = await db
+            .select({ id: policies.id })
+            .from(policies)
+            .where(and(eq(policies.publicId, request.body.policyId), isNull(policies.deletedAt)))
+            .limit(1);
+          if (!pol) throw new AppError(404, 'NOT_FOUND', 'Policy not found');
+          nextPolicyId = pol.id;
+        }
+      }
+
+      const [updated] = await db
+        .update(channels)
+        .set({
+          sectionId: nextSectionId,
+          policyId: nextPolicyId,
+          name: request.body.name?.trim() ?? existing.name,
+          description: request.body.description ?? existing.description,
+          minRoleRank: request.body.minRoleRank ?? existing.minRoleRank,
+          minWriteRoleRank: request.body.minWriteRoleRank ?? existing.minWriteRoleRank,
+          position: request.body.position ?? existing.position,
+        })
+        .where(eq(channels.id, existing.id))
+        .returning();
+
+      return {
+        channel: {
+          id: updated!.publicId,
+          name: updated!.name,
+          description: updated!.description,
+          minRoleRank: updated!.minRoleRank,
+          minWriteRoleRank: updated!.minWriteRoleRank,
+          position: updated!.position,
+        },
+      };
+    },
+  );
+
+  typed.delete(
+    '/community/channels/:channelId',
+    {
+      schema: {
+        tags: ['Admin'],
+        summary: 'Soft-delete a community channel',
+        security: [{ bearerAuth: [] }],
+        params: z.object({ channelId: z.string().uuid() }),
+      },
+    },
+    async (request) => {
+      const [existing] = await db
+        .select({ id: channels.id })
+        .from(channels)
+        .where(and(eq(channels.publicId, request.params.channelId), isNull(channels.deletedAt)))
+        .limit(1);
+
+      if (!existing) {
+        throw new AppError(404, 'NOT_FOUND', 'Channel not found');
+      }
+
+      await db.update(channels).set({ deletedAt: new Date() }).where(eq(channels.id, existing.id));
+
+      return { ok: true };
+    },
+  );
+
+  // POLICIES CRUD
+  typed.post(
+    '/community/policies',
+    {
+      schema: {
+        tags: ['Admin'],
+        summary: 'Create a channel policy',
+        security: [{ bearerAuth: [] }],
+        body: z.object({
+          name: z.string().min(1).max(160),
+          slug: z.string().min(1).max(160).optional(),
+          description: z.string().max(500).default(''),
+          config: channelPolicyConfigSchema,
+        }),
+      },
+    },
+    async (request) => {
+      const baseSlug = slugify(request.body.slug ?? request.body.name);
+      const [dup] = await db
+        .select({ id: policies.id })
+        .from(policies)
+        .where(and(eq(policies.slug, baseSlug), isNull(policies.deletedAt)))
+        .limit(1);
+
+      const [created] = await db
+        .insert(policies)
+        .values({
+          name: request.body.name.trim(),
+          slug: dup ? `${baseSlug}-${Date.now().toString(36)}` : baseSlug,
+          description: request.body.description,
+          policyType: 'channel',
+          config: request.body.config as ChannelPolicyConfig,
+        })
+        .returning();
+
+      return {
+        policy: {
+          id: created!.publicId,
+          slug: created!.slug,
+          name: created!.name,
+          description: created!.description,
+          policyType: created!.policyType,
+          config: created!.config,
+        },
+      };
+    },
+  );
+
+  typed.patch(
+    '/community/policies/:policyId',
+    {
+      schema: {
+        tags: ['Admin'],
+        summary: 'Update a channel policy',
+        security: [{ bearerAuth: [] }],
+        params: z.object({ policyId: z.string().uuid() }),
+        body: z.object({
+          name: z.string().min(1).max(160).optional(),
+          description: z.string().max(500).optional(),
+          config: channelPolicyConfigSchema.optional(),
+        }),
+      },
+    },
+    async (request) => {
+      const [existing] = await db
+        .select()
+        .from(policies)
+        .where(and(eq(policies.publicId, request.params.policyId), isNull(policies.deletedAt)))
+        .limit(1);
+
+      if (!existing) {
+        throw new AppError(404, 'NOT_FOUND', 'Policy not found');
+      }
+
+      const [updated] = await db
+        .update(policies)
+        .set({
+          name: request.body.name?.trim() ?? existing.name,
+          description: request.body.description ?? existing.description,
+          config: (request.body.config ?? existing.config) as ChannelPolicyConfig,
+        })
+        .where(eq(policies.id, existing.id))
+        .returning();
+
+      return {
+        policy: {
+          id: updated!.publicId,
+          slug: updated!.slug,
+          name: updated!.name,
+          description: updated!.description,
+          policyType: updated!.policyType,
+          config: updated!.config,
+        },
+      };
+    },
+  );
+
+  typed.delete(
+    '/community/policies/:policyId',
+    {
+      schema: {
+        tags: ['Admin'],
+        summary: 'Soft-delete a channel policy',
+        security: [{ bearerAuth: [] }],
+        params: z.object({ policyId: z.string().uuid() }),
+      },
+    },
+    async (request) => {
+      const [existing] = await db
+        .select({ id: policies.id })
+        .from(policies)
+        .where(and(eq(policies.publicId, request.params.policyId), isNull(policies.deletedAt)))
+        .limit(1);
+
+      if (!existing) {
+        throw new AppError(404, 'NOT_FOUND', 'Policy not found');
+      }
+
+      await db.update(policies).set({ deletedAt: new Date() }).where(eq(policies.id, existing.id));
+
+      return { ok: true };
+    },
+  );
+}
