@@ -1,4 +1,4 @@
-import { and, asc, desc, eq, inArray, isNull, ne } from 'drizzle-orm';
+import { and, asc, desc, eq, gt, inArray, isNull, ne, or } from 'drizzle-orm';
 import type { FastifyInstance } from 'fastify';
 import type { ZodTypeProvider } from 'fastify-type-provider-zod';
 import { z } from 'zod';
@@ -9,6 +9,8 @@ import {
   courses,
   messages,
   notifications,
+  permissions,
+  rolePermissions,
   roles,
   userProfiles,
   userRoles,
@@ -24,6 +26,7 @@ const dmMessageSchema = z.object({
   from: z.enum(['me', 'them']),
   senderId: z.string().uuid(),
   senderName: z.string(),
+  isSupport: z.boolean().optional(),
   text: z.string(),
   time: z.string(),
   createdAt: z.string(),
@@ -33,7 +36,7 @@ const threadSchema = z.object({
   id: z.string().uuid(),
   name: z.string(),
   role: z.string(),
-  kind: z.enum(['mentor', 'learner']),
+  kind: z.enum(['mentor', 'learner', 'support']),
   masterclass: z.string().optional(),
   unread: z.number().int(),
   time: z.string(),
@@ -63,6 +66,30 @@ function formatShortTime(d: Date | null | undefined): string {
   return d.toLocaleTimeString('en-IN', { hour: 'numeric', minute: '2-digit' });
 }
 
+async function getSupportResponderIds(): Promise<number[]> {
+  const now = new Date();
+  const rows = await db
+    .selectDistinct({ userId: userRoles.userId })
+    .from(userRoles)
+    .innerJoin(users, eq(userRoles.userId, users.id))
+    .innerJoin(roles, eq(userRoles.roleId, roles.id))
+    .innerJoin(rolePermissions, eq(roles.id, rolePermissions.roleId))
+    .innerJoin(permissions, eq(rolePermissions.permissionId, permissions.id))
+    .where(
+      and(
+        eq(permissions.key, 'support:respond'),
+        eq(users.isActive, true),
+        isNull(users.deletedAt),
+        isNull(userRoles.deletedAt),
+        isNull(roles.deletedAt),
+        isNull(rolePermissions.deletedAt),
+        isNull(permissions.deletedAt),
+        or(isNull(userRoles.expiresAt), gt(userRoles.expiresAt, now)),
+      ),
+    );
+  return rows.map((r) => r.userId);
+}
+
 export async function messagesRoutes(app: FastifyInstance): Promise<void> {
   app.addHook('preHandler', requireAuth);
   const typed = app.withTypeProvider<ZodTypeProvider>();
@@ -86,7 +113,8 @@ export async function messagesRoutes(app: FastifyInstance): Promise<void> {
         throw new AppError(401, 'UNAUTHORIZED', 'Authentication required');
       }
 
-      const { userId } = request.authUser;
+      const { userId, permissions: userPerms } = request.authUser;
+      const isSupportResponder = userPerms.includes('support:respond');
 
       const myParticipations = await db
         .select({
@@ -101,11 +129,23 @@ export async function messagesRoutes(app: FastifyInstance): Promise<void> {
           ),
         );
 
-      if (myParticipations.length === 0) {
+      const supportConvs = isSupportResponder
+        ? await db
+            .select({ id: conversations.id })
+            .from(conversations)
+            .where(and(eq(conversations.kind, 'support'), isNull(conversations.deletedAt)))
+        : [];
+
+      const convIdSet = new Set<number>([
+        ...myParticipations.map((p) => p.conversationId),
+        ...supportConvs.map((c) => c.id),
+      ]);
+
+      if (convIdSet.size === 0) {
         return { threads: [] };
       }
 
-      const convIds = myParticipations.map((p) => p.conversationId);
+      const convIds = Array.from(convIdSet);
       const lastReadByConv = new Map(myParticipations.map((p) => [p.conversationId, p.lastReadAt]));
 
       const [convRows, participantRows, messageRows] = await Promise.all([
@@ -174,6 +214,57 @@ export async function messagesRoutes(app: FastifyInstance): Promise<void> {
 
       const threads: z.infer<typeof threadSchema>[] = convRows.map(({ conv, courseTitle }) => {
         const parts = participantsByConv.get(conv.id) ?? [];
+        const convMsgs = msgsByConv.get(conv.id) ?? [];
+        const lastReadAt = lastReadByConv.get(conv.id) ?? null;
+
+        const unread = convMsgs.filter(
+          (m) => m.senderId !== userId && (!lastReadAt || m.createdAt > lastReadAt),
+        ).length;
+
+        const requester =
+          conv.kind === 'support'
+            ? (parts.find((p) => p.participant.role === 'member') ?? parts[0])
+            : null;
+
+        const mappedMessages = convMsgs.map((m) => {
+          const sender = userInfoById.get(m.senderId);
+          return {
+            id: m.publicId,
+            from: m.senderId === userId ? ('me' as const) : ('them' as const),
+            senderId: sender?.publicId ?? '',
+            senderName: sender?.name ?? 'Member',
+            ...(conv.kind === 'support' && requester
+              ? { isSupport: m.senderId !== requester.user.id }
+              : {}),
+            text: m.body,
+            time: formatShortTime(m.createdAt),
+            createdAt: m.createdAt.toISOString(),
+          };
+        });
+
+        if (conv.kind === 'support') {
+          const isRequester = requester?.user.id === userId || !isSupportResponder;
+          const requesterName = requester
+            ? formatDisplayName(
+                requester.profile?.firstName,
+                requester.profile?.lastName,
+                requester.user.username,
+              )
+            : 'Member';
+          return {
+            id: conv.publicId,
+            name: isRequester ? 'Svarakshiya Support' : requesterName,
+            role: isRequester
+              ? 'Support Team'
+              : (requester?.profile?.headline ?? 'Support Request'),
+            kind: 'support' as const,
+            unread,
+            time: formatShortTime(conv.lastMessageAt ?? conv.createdAt),
+            recipientId: requester?.user.publicId,
+            messages: mappedMessages,
+          };
+        }
+
         const other = parts.find((p) => p.user.id !== userId) ?? parts[0];
         const otherName = other
           ? formatDisplayName(
@@ -182,12 +273,6 @@ export async function messagesRoutes(app: FastifyInstance): Promise<void> {
               other.user.username,
             )
           : (conv.title ?? 'Conversation');
-        const convMsgs = msgsByConv.get(conv.id) ?? [];
-        const lastReadAt = lastReadByConv.get(conv.id) ?? null;
-
-        const unread = convMsgs.filter(
-          (m) => m.senderId !== userId && (!lastReadAt || m.createdAt > lastReadAt),
-        ).length;
 
         const isMentor = parts.some((p) => p.user.id !== userId && p.participant.role === 'mentor');
 
@@ -200,18 +285,7 @@ export async function messagesRoutes(app: FastifyInstance): Promise<void> {
           unread,
           time: formatShortTime(conv.lastMessageAt ?? conv.createdAt),
           recipientId: other?.user.publicId,
-          messages: convMsgs.map((m) => {
-            const sender = userInfoById.get(m.senderId);
-            return {
-              id: m.publicId,
-              from: m.senderId === userId ? ('me' as const) : ('them' as const),
-              senderId: sender?.publicId ?? '',
-              senderName: sender?.name ?? 'Member',
-              text: m.body,
-              time: formatShortTime(m.createdAt),
-              createdAt: m.createdAt.toISOString(),
-            };
-          }),
+          messages: mappedMessages,
         };
       });
 
@@ -454,6 +528,97 @@ export async function messagesRoutes(app: FastifyInstance): Promise<void> {
   );
 
   typed.post(
+    '/support',
+    {
+      schema: {
+        tags: ['Messages'],
+        summary: 'Find or create the authenticated user support conversation',
+        security: [{ bearerAuth: [] }],
+        response: {
+          200: z.object({ thread: threadSchema }),
+        },
+      },
+    },
+    async (request) => {
+      if (!request.authUser) {
+        throw new AppError(401, 'UNAUTHORIZED', 'Authentication required');
+      }
+
+      const { userId } = request.authUser;
+      const [existing] = await db
+        .select({ conv: conversations })
+        .from(conversations)
+        .innerJoin(
+          conversationParticipants,
+          eq(conversations.id, conversationParticipants.conversationId),
+        )
+        .where(
+          and(
+            eq(conversations.kind, 'support'),
+            eq(conversationParticipants.userId, userId),
+            eq(conversationParticipants.role, 'member'),
+            isNull(conversations.deletedAt),
+            isNull(conversationParticipants.deletedAt),
+          ),
+        )
+        .limit(1);
+
+      let conv = existing?.conv;
+      if (!conv) {
+        const [created] = await db
+          .insert(conversations)
+          .values({ kind: 'support', title: 'Svarakshiya Support' })
+          .returning();
+        if (!created) {
+          throw new AppError(500, 'INTERNAL_ERROR', 'Failed to create support conversation');
+        }
+        conv = created;
+        await db.insert(conversationParticipants).values({
+          conversationId: conv.id,
+          userId,
+          role: 'member',
+          lastReadAt: new Date(),
+        });
+      }
+
+      const convMsgs = await db
+        .select({
+          msg: messages,
+          senderPublicId: users.publicId,
+          senderUsername: users.username,
+          firstName: userProfiles.firstName,
+          lastName: userProfiles.lastName,
+        })
+        .from(messages)
+        .innerJoin(users, eq(messages.senderId, users.id))
+        .leftJoin(userProfiles, eq(users.id, userProfiles.userId))
+        .where(and(eq(messages.conversationId, conv.id), isNull(messages.deletedAt)))
+        .orderBy(asc(messages.createdAt), asc(messages.id));
+
+      return {
+        thread: {
+          id: conv.publicId,
+          name: 'Svarakshiya Support',
+          role: 'Support Team',
+          kind: 'support' as const,
+          unread: 0,
+          time: formatShortTime(conv.lastMessageAt ?? conv.createdAt),
+          messages: convMsgs.map((m) => ({
+            id: m.msg.publicId,
+            from: m.msg.senderId === userId ? ('me' as const) : ('them' as const),
+            senderId: m.senderPublicId,
+            senderName: formatDisplayName(m.firstName, m.lastName, m.senderUsername),
+            isSupport: m.msg.senderId !== userId,
+            text: m.msg.body,
+            time: formatShortTime(m.msg.createdAt),
+            createdAt: m.msg.createdAt.toISOString(),
+          })),
+        },
+      };
+    },
+  );
+
+  typed.post(
     '/threads/:threadId/messages',
     {
       schema: {
@@ -486,7 +651,10 @@ export async function messagesRoutes(app: FastifyInstance): Promise<void> {
       }
 
       const participants = await db
-        .select({ userId: conversationParticipants.userId })
+        .select({
+          userId: conversationParticipants.userId,
+          role: conversationParticipants.role,
+        })
         .from(conversationParticipants)
         .where(
           and(
@@ -495,7 +663,11 @@ export async function messagesRoutes(app: FastifyInstance): Promise<void> {
           ),
         );
 
-      if (!participants.some((p) => p.userId === userId)) {
+      const isParticipant = participants.some((p) => p.userId === userId);
+      const isSupportResponder =
+        conv.kind === 'support' && request.authUser.permissions.includes('support:respond');
+
+      if (!isParticipant && !isSupportResponder) {
         throw new AppError(403, 'FORBIDDEN', 'You are not a participant in this conversation');
       }
 
@@ -521,15 +693,22 @@ export async function messagesRoutes(app: FastifyInstance): Promise<void> {
             lastMessagePreview: request.body.body.slice(0, 120),
           })
           .where(eq(conversations.id, conv.id)),
-        db
-          .update(conversationParticipants)
-          .set({ lastReadAt: now })
-          .where(
-            and(
-              eq(conversationParticipants.conversationId, conv.id),
-              eq(conversationParticipants.userId, userId),
-            ),
-          ),
+        isParticipant
+          ? db
+              .update(conversationParticipants)
+              .set({ lastReadAt: now })
+              .where(
+                and(
+                  eq(conversationParticipants.conversationId, conv.id),
+                  eq(conversationParticipants.userId, userId),
+                ),
+              )
+          : db.insert(conversationParticipants).values({
+              conversationId: conv.id,
+              userId,
+              role: 'support',
+              lastReadAt: now,
+            }),
       ]);
 
       const [profile] = await db
@@ -538,35 +717,49 @@ export async function messagesRoutes(app: FastifyInstance): Promise<void> {
         .where(eq(userProfiles.userId, userId))
         .limit(1);
 
+      const isRequesterSender =
+        conv.kind === 'support' &&
+        participants.some((p) => p.userId === userId && p.role === 'member');
       const senderName = formatDisplayName(profile?.firstName, profile?.lastName, username);
       const payload: z.infer<typeof dmMessageSchema> = {
         id: inserted.publicId,
         from: 'me',
         senderId: senderPublicId,
         senderName,
+        ...(conv.kind === 'support' ? { isSupport: !isRequesterSender } : {}),
         text: inserted.body,
         time: formatShortTime(inserted.createdAt),
         createdAt: inserted.createdAt.toISOString(),
       };
 
-      broadcastToUsers(
-        participants.map((p) => p.userId),
-        {
-          type: 'dm:created',
-          threadId: conv.publicId,
-          senderUserId: senderPublicId,
-          message: payload,
-        },
+      const supportIds = conv.kind === 'support' ? await getSupportResponderIds() : [];
+      const targetUserIds = Array.from(
+        new Set([...participants.map((p) => p.userId), ...supportIds]),
       );
 
-      const recipients = participants.filter((p) => p.userId !== userId);
+      broadcastToUsers(targetUserIds, {
+        type: 'dm:created',
+        threadId: conv.publicId,
+        senderUserId: senderPublicId,
+        message: payload,
+      });
+
+      const recipients = targetUserIds.filter((id) => id !== userId);
+      const linkView = conv.kind === 'support' ? 'support' : 'messages';
+      const notifTitle =
+        conv.kind === 'support'
+          ? isRequesterSender
+            ? `New support message from ${senderName}`
+            : 'Svarakshiya Support replied'
+          : `New message from ${senderName}`;
+
       await createAndBroadcastNotifications(
-        recipients.map((r) => ({
-          userId: r.userId,
+        recipients.map((recipientId) => ({
+          userId: recipientId,
           type: 'dm',
-          title: `New message from ${senderName}`,
+          title: notifTitle,
           body: request.body.body.slice(0, 120),
-          linkPath: `/community?view=messages&thread=${conv.publicId}`,
+          linkPath: `/community?view=${linkView}&thread=${conv.publicId}`,
         })),
       );
 
@@ -593,7 +786,7 @@ export async function messagesRoutes(app: FastifyInstance): Promise<void> {
       }
 
       const [conv] = await db
-        .select({ id: conversations.id })
+        .select({ id: conversations.id, kind: conversations.kind })
         .from(conversations)
         .where(
           and(eq(conversations.publicId, request.params.threadId), isNull(conversations.deletedAt)),
@@ -604,16 +797,35 @@ export async function messagesRoutes(app: FastifyInstance): Promise<void> {
         throw new AppError(404, 'NOT_FOUND', 'Conversation not found');
       }
 
-      await Promise.all([
-        db
-          .update(conversationParticipants)
-          .set({ lastReadAt: new Date() })
-          .where(
-            and(
-              eq(conversationParticipants.conversationId, conv.id),
-              eq(conversationParticipants.userId, request.authUser.userId),
-            ),
+      const [existingParticipant] = await db
+        .select({ id: conversationParticipants.id })
+        .from(conversationParticipants)
+        .where(
+          and(
+            eq(conversationParticipants.conversationId, conv.id),
+            eq(conversationParticipants.userId, request.authUser.userId),
+            isNull(conversationParticipants.deletedAt),
           ),
+        )
+        .limit(1);
+
+      const readUpdate = existingParticipant
+        ? db
+            .update(conversationParticipants)
+            .set({ lastReadAt: new Date() })
+            .where(eq(conversationParticipants.id, existingParticipant.id))
+        : conv.kind === 'support' && request.authUser.permissions.includes('support:respond')
+          ? db.insert(conversationParticipants).values({
+              conversationId: conv.id,
+              userId: request.authUser.userId,
+              role: 'support',
+              lastReadAt: new Date(),
+            })
+          : Promise.resolve();
+
+      const linkView = conv.kind === 'support' ? 'support' : 'messages';
+      await Promise.all([
+        readUpdate,
         db
           .update(notifications)
           .set({ isRead: true })
@@ -623,7 +835,7 @@ export async function messagesRoutes(app: FastifyInstance): Promise<void> {
               eq(notifications.type, 'dm'),
               eq(
                 notifications.linkPath,
-                `/community?view=messages&thread=${request.params.threadId}`,
+                `/community?view=${linkView}&thread=${request.params.threadId}`,
               ),
               eq(notifications.isRead, false),
             ),
