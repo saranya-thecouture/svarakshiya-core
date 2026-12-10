@@ -11,6 +11,7 @@ import {
   meResponseSchema,
   refreshBodySchema,
   registerBodySchema,
+  updateMeBodySchema,
 } from './auth.schema.js';
 import {
   getMeProfile,
@@ -20,6 +21,7 @@ import {
   registerWithPassword,
   revokeRefreshToken,
   rotateRefreshToken,
+  updateMeProfile,
 } from './auth.service.js';
 
 export async function authRoutes(app: FastifyInstance): Promise<void> {
@@ -135,5 +137,22 @@ export async function authRoutes(app: FastifyInstance): Promise<void> {
       },
     },
     async (request) => getMeProfile(request.authUser!.publicId),
+  );
+
+  typed.patch(
+    '/me',
+    {
+      preHandler: [requireAuth],
+      schema: {
+        tags: ['Auth'],
+        summary: "Update the authenticated user's own profile",
+        security: [{ bearerAuth: [] }],
+        body: updateMeBodySchema,
+        response: {
+          200: meResponseSchema,
+        },
+      },
+    },
+    async (request) => updateMeProfile(request.authUser!.publicId, request.body),
   );
 }

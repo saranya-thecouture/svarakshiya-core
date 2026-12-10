@@ -15,7 +15,13 @@ import {
 import { AppError } from '../../lib/errors.js';
 import { hashToken, signAccessToken, signRefreshToken, verifyRefreshToken } from '../../lib/jwt.js';
 import { getUserAuthContext } from '../../lib/rbac.js';
-import type { GoogleAuthBody, GoogleLinkBody, LoginBody, RegisterBody } from './auth.schema.js';
+import type {
+  GoogleAuthBody,
+  GoogleLinkBody,
+  LoginBody,
+  RegisterBody,
+  UpdateMeBody,
+} from './auth.schema.js';
 
 const BCRYPT_ROUNDS = 12;
 const DEFAULT_ROLE_SLUG = 'bronze';
@@ -391,6 +397,34 @@ export async function revokeRefreshToken(refreshToken: string): Promise<void> {
     .update(refreshTokens)
     .set({ revokedAt: new Date() })
     .where(and(eq(refreshTokens.tokenHash, tokenHash), isNull(refreshTokens.revokedAt)));
+}
+
+/**
+ * Updates the signed-in user's own profile. Only the fields present in the body are
+ * touched, so a partial update never blanks the rest. Returns the full /me payload
+ * so the client can replace its cached copy in one round trip.
+ */
+export async function updateMeProfile(publicId: string, input: UpdateMeBody) {
+  const authCtx = await getUserAuthContext(publicId);
+
+  const patch: Partial<typeof userProfiles.$inferInsert> = {};
+  if (input.firstName !== undefined) patch.firstName = input.firstName;
+  if (input.lastName !== undefined) patch.lastName = input.lastName || null;
+  if (input.bio !== undefined) patch.bio = input.bio || null;
+
+  if (Object.keys(patch).length > 0) {
+    const [updated] = await db
+      .update(userProfiles)
+      .set({ ...patch, updatedAt: new Date() })
+      .where(and(eq(userProfiles.userId, authCtx.userId), isNull(userProfiles.deletedAt)))
+      .returning({ userId: userProfiles.userId });
+
+    if (!updated) {
+      throw new AppError(404, 'PROFILE_NOT_FOUND', 'User profile not found');
+    }
+  }
+
+  return getMeProfile(publicId);
 }
 
 export async function getMeProfile(publicId: string) {

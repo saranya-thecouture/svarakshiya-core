@@ -93,6 +93,17 @@ export const meResponseSchema = z.object({
   maxRank: z.number(),
 });
 
+/**
+ * Fields a user may change about themselves. Everything else on the profile
+ * (roles, tier, email, username) is set elsewhere and is not editable here.
+ */
+export const updateMeBodySchema = z.object({
+  firstName: z.string().trim().min(1, 'Enter your first name').max(50).optional(),
+  lastName: z.string().trim().max(50).nullable().optional(),
+  bio: z.string().trim().max(2000).nullable().optional(),
+});
+
+export type UpdateMeBody = z.infer<typeof updateMeBodySchema>;
 export type RegisterBody = z.infer<typeof registerBodySchema>;
 export type LoginBody = z.infer<typeof loginBodySchema>;
 export type GoogleAuthBody = z.infer<typeof googleAuthBodySchema>;
