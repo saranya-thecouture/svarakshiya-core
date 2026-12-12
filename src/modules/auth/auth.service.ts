@@ -24,7 +24,7 @@ import type {
 } from './auth.schema.js';
 
 const BCRYPT_ROUNDS = 12;
-const DEFAULT_ROLE_SLUG = 'bronze';
+const DEFAULT_ROLE_SLUG = 'default';
 
 const googleClient = env.GOOGLE_CLIENT_ID ? new OAuth2Client(env.GOOGLE_CLIENT_ID) : null;
 

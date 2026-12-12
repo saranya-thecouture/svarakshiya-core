@@ -12,6 +12,7 @@ import {
 } from './schema.js';
 
 const ALL_ENV_ROLES = [
+  { slug: 'default', name: 'Default Member', rank: 0, isSystem: true },
   { slug: 'bronze', name: 'Bronze Member', rank: 10, isSystem: true },
   { slug: 'silver', name: 'Silver Member', rank: 20, isSystem: true },
   { slug: 'gold', name: 'Gold Member', rank: 30, isSystem: true },
@@ -500,7 +501,7 @@ async function seedAllEnv(): Promise<void> {
   }
 
   const learnerPerms = ['courses:read', 'community:read', 'community:write'];
-  for (const slug of ['bronze', 'silver', 'gold', 'platinum', 'diamond']) {
+  for (const slug of ['default', 'bronze', 'silver', 'gold', 'platinum', 'diamond']) {
     const roleId = roleIdBySlug.get(slug);
     if (!roleId) continue;
     for (const key of learnerPerms) {
@@ -566,9 +567,9 @@ async function seedAllEnv(): Promise<void> {
 
   await seedBaseUsers(roleIdBySlug);
 
-  // Ensure any users created before RBAC was seeded receive the default bronze role
-  const bronzeRoleId = roleIdBySlug.get('bronze');
-  if (bronzeRoleId) {
+  // Ensure any users created before RBAC was seeded receive the default role
+  const defaultRoleId = roleIdBySlug.get('default');
+  if (defaultRoleId) {
     const usersWithRoles = await db
       .selectDistinct({ userId: userRoles.userId })
       .from(userRoles)
@@ -584,7 +585,7 @@ async function seedAllEnv(): Promise<void> {
         ),
       );
     for (const u of rolelessUsers) {
-      await db.insert(userRoles).values({ userId: u.id, roleId: bronzeRoleId });
+      await db.insert(userRoles).values({ userId: u.id, roleId: defaultRoleId });
     }
   }
 
