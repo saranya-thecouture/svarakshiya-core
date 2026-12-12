@@ -220,6 +220,36 @@ const ALL_ENV_API_PERMISSIONS = [
   },
   {
     method: 'GET',
+    routePattern: '/api/v1/admin/users',
+    isPublic: false,
+    permissionKey: 'admin:access',
+  },
+  {
+    method: 'PATCH',
+    routePattern: '/api/v1/admin/users/:userId/roles',
+    isPublic: false,
+    permissionKey: 'admin:access',
+  },
+  {
+    method: 'PATCH',
+    routePattern: '/api/v1/admin/users/:userId/status',
+    isPublic: false,
+    permissionKey: 'admin:access',
+  },
+  {
+    method: 'GET',
+    routePattern: '/api/v1/admin/rbac',
+    isPublic: false,
+    permissionKey: 'admin:access',
+  },
+  {
+    method: 'PUT',
+    routePattern: '/api/v1/admin/roles/:slug/permissions',
+    isPublic: false,
+    permissionKey: 'admin:access',
+  },
+  {
+    method: 'GET',
     routePattern: '/api/v1/admin/courses',
     isPublic: false,
     permissionKey: 'admin:access',
