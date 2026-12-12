@@ -389,7 +389,8 @@ const PREVIEW_SECTIONS = [
 ] as const;
 
 /**
- * Seeds minimal baseline RBAC, 1-per-case courses, and channels for the Preview DB (no users).
+ * Legacy preview seed: baseline RBAC, 1-per-case courses, policies, and channels (no users).
+ * Superseded by seedPreview.ts (users only) — kept for re-populating a demo-content preview DB.
  */
 async function seedPreviewDB(): Promise<void> {
   const roleIdBySlug = new Map<string, number>();

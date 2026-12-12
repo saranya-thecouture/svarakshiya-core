@@ -1,6 +1,15 @@
+import bcrypt from 'bcryptjs';
 import { and, eq, isNull, notInArray } from 'drizzle-orm';
 import { db, pool } from './seedDb.js';
-import { apiPermissions, permissions, rolePermissions, roles, userRoles, users } from './schema.js';
+import {
+  apiPermissions,
+  permissions,
+  rolePermissions,
+  roles,
+  userProfiles,
+  userRoles,
+  users,
+} from './schema.js';
 
 const ALL_ENV_ROLES = [
   { slug: 'bronze', name: 'Bronze Member', rank: 10, isSystem: true },
@@ -45,6 +54,7 @@ const ALL_ENV_API_PERMISSIONS = [
   { method: 'POST', routePattern: '/api/v1/auth/refresh', isPublic: true, permissionKey: null },
   { method: 'POST', routePattern: '/api/v1/auth/logout', isPublic: true, permissionKey: null },
   { method: 'GET', routePattern: '/api/v1/auth/me', isPublic: false, permissionKey: null },
+  { method: 'PATCH', routePattern: '/api/v1/auth/me', isPublic: false, permissionKey: null },
   {
     method: 'GET',
     routePattern: '/api/v1/courses',
@@ -371,8 +381,90 @@ const ALL_ENV_API_PERMISSIONS = [
   },
 ] as const;
 
+const BCRYPT_ROUNDS = 12;
+
 /**
- * Seeds system RBAC (roles, permissions, role_permissions, api_permissions) across all environments.
+ * Baseline staff accounts every environment needs. Learners self-register; these two do not.
+ */
+const BASE_USERS = [
+  {
+    email: 'admin@svarakshiya.com',
+    username: 'admin',
+    firstName: 'Svarakshiya',
+    lastName: 'Admin',
+    roleSlug: 'admin',
+    passwordEnvVar: 'SEED_ADMIN_PASSWORD',
+  },
+  {
+    email: 'support@svarakshiya.com',
+    username: 'support',
+    firstName: 'Svarakshiya',
+    lastName: 'Support',
+    roleSlug: 'support',
+    passwordEnvVar: 'SEED_SUPPORT_PASSWORD',
+  },
+] as const;
+
+/**
+ * Creates the baseline staff accounts, idempotently.
+ *
+ * A password is never generated. An account is only created when its password env var is set
+ * (SEED_ADMIN_PASSWORD / SEED_SUPPORT_PASSWORD), so a deploy can never mint a privileged
+ * account with a password printed into a build log. An account that already exists keeps its
+ * password untouched — only its role assignment is repaired.
+ */
+async function seedBaseUsers(roleIdBySlug: Map<string, number>): Promise<void> {
+  for (const u of BASE_USERS) {
+    const roleId = roleIdBySlug.get(u.roleSlug);
+    if (!roleId) {
+      console.warn(`Skipped ${u.email}: role "${u.roleSlug}" is missing.`);
+      continue;
+    }
+
+    const [existing] = await db
+      .select({ id: users.id })
+      .from(users)
+      .where(and(eq(users.email, u.email), isNull(users.deletedAt)))
+      .limit(1);
+
+    if (existing) {
+      await db.insert(userRoles).values({ userId: existing.id, roleId }).onConflictDoNothing();
+      console.log(`${u.email} already exists — role "${u.roleSlug}" ensured, password untouched.`);
+      continue;
+    }
+
+    const password = process.env[u.passwordEnvVar]?.trim();
+    if (!password) {
+      console.warn(
+        `Skipped creating ${u.email}: set ${u.passwordEnvVar} to create it (no password is ever generated).`,
+      );
+      continue;
+    }
+
+    const passwordHash = await bcrypt.hash(password, BCRYPT_ROUNDS);
+    const [created] = await db
+      .insert(users)
+      .values({ username: u.username, email: u.email, passwordHash })
+      .returning({ id: users.id });
+
+    if (!created) {
+      console.warn(`Failed to create ${u.email}.`);
+      continue;
+    }
+
+    await db.insert(userProfiles).values({
+      userId: created.id,
+      firstName: u.firstName,
+      lastName: u.lastName,
+    });
+    await db.insert(userRoles).values({ userId: created.id, roleId }).onConflictDoNothing();
+    console.log(`Created ${u.email} with role "${u.roleSlug}".`);
+  }
+}
+
+/**
+ * Seeds system RBAC (roles, permissions, role_permissions, api_permissions) and the baseline
+ * staff accounts across all environments.
  */
 async function seedAllEnv(): Promise<void> {
   const roleIdBySlug = new Map<string, number>();
@@ -472,6 +564,8 @@ async function seedAllEnv(): Promise<void> {
     }
   }
 
+  await seedBaseUsers(roleIdBySlug);
+
   // Ensure any users created before RBAC was seeded receive the default bronze role
   const bronzeRoleId = roleIdBySlug.get('bronze');
   if (bronzeRoleId) {
@@ -495,7 +589,7 @@ async function seedAllEnv(): Promise<void> {
   }
 
   console.log(
-    'seedAllEnv completed: roles, permissions, role_permissions, and api_permissions ready.',
+    'seedAllEnv completed: roles, permissions, role_permissions, api_permissions, and base users ready.',
   );
 }
 

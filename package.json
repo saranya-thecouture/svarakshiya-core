@@ -22,7 +22,7 @@
     "db:push": "drizzle-kit push",
     "db:seed": "tsx src/db/seed.ts",
     "db:seed:all-env": "tsx src/db/seedAllEnv.ts",
-    "db:seed:preview": "tsx src/db/seedPreview.ts",
+    "db:seed:preview:old": "tsx src/db/seedPreviewOld.ts",
     "db:studio": "drizzle-kit studio",
     "typecheck": "tsc --noEmit",
     "lint": "eslint .",
