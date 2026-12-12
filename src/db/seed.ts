@@ -23,6 +23,7 @@ import {
 } from './schema.js';
 
 const SEED_ROLES = [
+  { slug: 'default', name: 'Default Member', rank: 0, isSystem: true },
   { slug: 'bronze', name: 'Bronze Member', rank: 10, isSystem: true },
   { slug: 'silver', name: 'Silver Member', rank: 20, isSystem: true },
   { slug: 'gold', name: 'Gold Member', rank: 30, isSystem: true },
@@ -44,6 +45,7 @@ const SEED_PERMISSIONS = [
 ] as const;
 
 const ROLE_PERMISSION_MAP: Record<string, string[]> = {
+  default: ['auth:me', 'courses:read', 'community:read', 'community:post'],
   bronze: ['auth:me', 'courses:read', 'community:read', 'community:post'],
   silver: ['auth:me', 'courses:read', 'community:read', 'community:post'],
   gold: ['auth:me', 'courses:read', 'community:read', 'community:post'],
