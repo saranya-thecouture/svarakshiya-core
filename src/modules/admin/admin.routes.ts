@@ -1,6 +1,6 @@
 import { PutObjectCommand } from '@aws-sdk/client-s3';
 import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
-import { and, asc, eq, inArray, isNull, or } from 'drizzle-orm';
+import { and, asc, desc, eq, gt, inArray, isNull, or } from 'drizzle-orm';
 import type { FastifyInstance } from 'fastify';
 import type { ZodTypeProvider } from 'fastify-type-provider-zod';
 import { z } from 'zod';
@@ -12,9 +12,14 @@ import {
   courses,
   lessons,
   modules,
+  permissions,
   policies,
+  rolePermissions,
   roles,
   sections,
+  userProfiles,
+  userRoles,
+  users,
   type ChannelPolicyConfig,
   type CourseMetadata,
 } from '../../db/schema.js';
@@ -1556,6 +1561,334 @@ export async function adminRoutes(app: FastifyInstance): Promise<void> {
         .where(eq(attachments.id, existing.id));
 
       return { ok: true };
+    },
+  );
+
+  // 7. USER, ROLE & PERMISSION MANAGER
+  typed.get(
+    '/users',
+    {
+      schema: {
+        tags: ['Admin'],
+        summary: 'List all users with their profile info and assigned roles',
+        security: [{ bearerAuth: [] }],
+      },
+    },
+    async () => {
+      const now = new Date();
+      const [userRows, roleRows] = await Promise.all([
+        db
+          .select({
+            id: users.id,
+            publicId: users.publicId,
+            username: users.username,
+            email: users.email,
+            isActive: users.isActive,
+            lastLoginAt: users.lastLoginAt,
+            createdAt: users.createdAt,
+            firstName: userProfiles.firstName,
+            lastName: userProfiles.lastName,
+            headline: userProfiles.headline,
+          })
+          .from(users)
+          .leftJoin(userProfiles, eq(users.id, userProfiles.userId))
+          .where(isNull(users.deletedAt))
+          .orderBy(desc(users.createdAt), asc(users.id)),
+        db
+          .select({
+            userId: userRoles.userId,
+            slug: roles.slug,
+            name: roles.name,
+            rank: roles.rank,
+          })
+          .from(userRoles)
+          .innerJoin(roles, and(eq(userRoles.roleId, roles.id), isNull(roles.deletedAt)))
+          .where(
+            and(
+              isNull(userRoles.deletedAt),
+              or(isNull(userRoles.expiresAt), gt(userRoles.expiresAt, now)),
+            ),
+          )
+          .orderBy(asc(roles.rank), asc(roles.id)),
+      ]);
+
+      const rolesByUser = new Map<number, { slug: string; name: string; rank: number }[]>();
+      for (const r of roleRows) {
+        const list = rolesByUser.get(r.userId) ?? [];
+        list.push({ slug: r.slug, name: r.name, rank: r.rank });
+        rolesByUser.set(r.userId, list);
+      }
+
+      return {
+        users: userRows.map((u) => {
+          const assigned = rolesByUser.get(u.id) ?? [];
+          const maxRank = assigned.reduce((max, r) => Math.max(max, r.rank), 0);
+          return {
+            id: u.publicId,
+            username: u.username,
+            email: u.email,
+            firstName: u.firstName ?? u.username,
+            lastName: u.lastName ?? '',
+            headline: u.headline ?? '',
+            isActive: u.isActive,
+            lastLoginAt: u.lastLoginAt?.toISOString() ?? null,
+            createdAt: u.createdAt.toISOString(),
+            roles: assigned,
+            maxRank,
+          };
+        }),
+      };
+    },
+  );
+
+  typed.patch(
+    '/users/:userId/roles',
+    {
+      schema: {
+        tags: ['Admin'],
+        summary: 'Replace assigned roles for a user',
+        security: [{ bearerAuth: [] }],
+        params: z.object({ userId: z.string().uuid() }),
+        body: z.object({
+          roleSlugs: z.array(z.string().trim().min(1)).min(1, 'Select at least one role'),
+        }),
+      },
+    },
+    async (request) => {
+      const [targetUser] = await db
+        .select({ id: users.id, publicId: users.publicId })
+        .from(users)
+        .where(and(eq(users.publicId, request.params.userId), isNull(users.deletedAt)))
+        .limit(1);
+
+      if (!targetUser) {
+        throw new AppError(404, 'NOT_FOUND', 'User not found');
+      }
+
+      const uniqueSlugs = Array.from(new Set(request.body.roleSlugs));
+      const matchedRoles = await db
+        .select({ id: roles.id, slug: roles.slug, name: roles.name, rank: roles.rank })
+        .from(roles)
+        .where(and(inArray(roles.slug, uniqueSlugs), isNull(roles.deletedAt)));
+
+      if (matchedRoles.length !== uniqueSlugs.length) {
+        throw new AppError(400, 'INVALID_ROLE', 'One or more selected roles do not exist');
+      }
+
+      if (
+        request.authUser?.userId === targetUser.id &&
+        !matchedRoles.some((r) => r.slug === 'admin')
+      ) {
+        throw new AppError(400, 'VALIDATION_ERROR', 'You cannot remove your own admin role');
+      }
+
+      await db.transaction(async (tx) => {
+        await tx.delete(userRoles).where(eq(userRoles.userId, targetUser.id));
+        await tx.insert(userRoles).values(
+          matchedRoles.map((r) => ({
+            userId: targetUser.id,
+            roleId: r.id,
+          })),
+        );
+      });
+
+      const sortedRoles = [...matchedRoles]
+        .sort((a, b) => a.rank - b.rank)
+        .map(({ slug, name, rank }) => ({ slug, name, rank }));
+
+      return {
+        userId: targetUser.publicId,
+        roles: sortedRoles,
+        maxRank: sortedRoles.reduce((max, r) => Math.max(max, r.rank), 0),
+      };
+    },
+  );
+
+  typed.patch(
+    '/users/:userId/status',
+    {
+      schema: {
+        tags: ['Admin'],
+        summary: 'Activate or suspend a user account',
+        security: [{ bearerAuth: [] }],
+        params: z.object({ userId: z.string().uuid() }),
+        body: z.object({ isActive: z.boolean() }),
+      },
+    },
+    async (request) => {
+      const [targetUser] = await db
+        .select({ id: users.id, publicId: users.publicId })
+        .from(users)
+        .where(and(eq(users.publicId, request.params.userId), isNull(users.deletedAt)))
+        .limit(1);
+
+      if (!targetUser) {
+        throw new AppError(404, 'NOT_FOUND', 'User not found');
+      }
+
+      if (request.authUser?.userId === targetUser.id && !request.body.isActive) {
+        throw new AppError(400, 'VALIDATION_ERROR', 'You cannot suspend your own account');
+      }
+
+      await db
+        .update(users)
+        .set({ isActive: request.body.isActive })
+        .where(eq(users.id, targetUser.id));
+
+      return { userId: targetUser.publicId, isActive: request.body.isActive };
+    },
+  );
+
+  typed.get(
+    '/rbac',
+    {
+      schema: {
+        tags: ['Admin'],
+        summary: 'List all roles, permissions, and role-permission assignments',
+        security: [{ bearerAuth: [] }],
+      },
+    },
+    async () => {
+      const now = new Date();
+      const [roleRows, permRows, rpRows, urRows] = await Promise.all([
+        db
+          .select({
+            id: roles.id,
+            slug: roles.slug,
+            name: roles.name,
+            rank: roles.rank,
+            isSystem: roles.isSystem,
+          })
+          .from(roles)
+          .where(isNull(roles.deletedAt))
+          .orderBy(asc(roles.rank), asc(roles.id)),
+        db
+          .select({
+            id: permissions.id,
+            key: permissions.key,
+            module: permissions.module,
+            description: permissions.description,
+          })
+          .from(permissions)
+          .where(isNull(permissions.deletedAt))
+          .orderBy(asc(permissions.module), asc(permissions.key)),
+        db
+          .select({
+            roleId: rolePermissions.roleId,
+            permissionKey: permissions.key,
+          })
+          .from(rolePermissions)
+          .innerJoin(
+            permissions,
+            and(eq(rolePermissions.permissionId, permissions.id), isNull(permissions.deletedAt)),
+          )
+          .where(isNull(rolePermissions.deletedAt)),
+        db
+          .select({
+            roleId: userRoles.roleId,
+            userId: userRoles.userId,
+          })
+          .from(userRoles)
+          .innerJoin(users, and(eq(userRoles.userId, users.id), isNull(users.deletedAt)))
+          .where(
+            and(
+              isNull(userRoles.deletedAt),
+              or(isNull(userRoles.expiresAt), gt(userRoles.expiresAt, now)),
+            ),
+          ),
+      ]);
+
+      const permsByRole = new Map<number, string[]>();
+      for (const row of rpRows) {
+        const list = permsByRole.get(row.roleId) ?? [];
+        list.push(row.permissionKey);
+        permsByRole.set(row.roleId, list);
+      }
+
+      const userCountByRole = new Map<number, number>();
+      for (const row of urRows) {
+        userCountByRole.set(row.roleId, (userCountByRole.get(row.roleId) ?? 0) + 1);
+      }
+
+      return {
+        roles: roleRows.map((r) => ({
+          slug: r.slug,
+          name: r.name,
+          rank: r.rank,
+          isSystem: r.isSystem,
+          permissionKeys: (permsByRole.get(r.id) ?? []).sort(),
+          userCount: userCountByRole.get(r.id) ?? 0,
+        })),
+        permissions: permRows.map((p) => ({
+          key: p.key,
+          module: p.module,
+          description: p.description ?? '',
+        })),
+      };
+    },
+  );
+
+  typed.put(
+    '/roles/:slug/permissions',
+    {
+      schema: {
+        tags: ['Admin'],
+        summary: 'Update permissions assigned to a role',
+        security: [{ bearerAuth: [] }],
+        params: z.object({ slug: z.string().trim().min(1) }),
+        body: z.object({
+          permissionKeys: z.array(z.string().trim().min(1)),
+        }),
+      },
+    },
+    async (request) => {
+      const [roleRow] = await db
+        .select({ id: roles.id, slug: roles.slug })
+        .from(roles)
+        .where(and(eq(roles.slug, request.params.slug), isNull(roles.deletedAt)))
+        .limit(1);
+
+      if (!roleRow) {
+        throw new AppError(404, 'NOT_FOUND', 'Role not found');
+      }
+
+      const uniqueKeys = Array.from(new Set(request.body.permissionKeys));
+      if (roleRow.slug === 'admin' && !uniqueKeys.includes('admin:access')) {
+        throw new AppError(
+          400,
+          'VALIDATION_ERROR',
+          'Cannot remove admin:access from the admin role',
+        );
+      }
+
+      const matchedPerms =
+        uniqueKeys.length === 0
+          ? []
+          : await db
+              .select({ id: permissions.id, key: permissions.key })
+              .from(permissions)
+              .where(and(inArray(permissions.key, uniqueKeys), isNull(permissions.deletedAt)));
+
+      if (matchedPerms.length !== uniqueKeys.length) {
+        throw new AppError(400, 'INVALID_PERMISSION', 'One or more permissions do not exist');
+      }
+
+      await db.transaction(async (tx) => {
+        await tx.delete(rolePermissions).where(eq(rolePermissions.roleId, roleRow.id));
+        if (matchedPerms.length > 0) {
+          await tx.insert(rolePermissions).values(
+            matchedPerms.map((p) => ({
+              roleId: roleRow.id,
+              permissionId: p.id,
+            })),
+          );
+        }
+      });
+
+      return {
+        slug: roleRow.slug,
+        permissionKeys: matchedPerms.map((p) => p.key).sort(),
+      };
     },
   );
 }
