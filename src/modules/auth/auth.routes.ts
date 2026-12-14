@@ -4,6 +4,7 @@ import { z } from 'zod';
 import { requireAuth } from '../../lib/rbac.js';
 import {
   authTokensResponseSchema,
+  avatarUploadBodySchema,
   googleAuthBodySchema,
   googleLinkBodySchema,
   loginBodySchema,
@@ -14,6 +15,7 @@ import {
   updateMeBodySchema,
 } from './auth.schema.js';
 import {
+  createAvatarUploadUrl,
   getMeProfile,
   linkGoogleAccount,
   loginOrRegisterWithGoogle,
@@ -154,5 +156,29 @@ export async function authRoutes(app: FastifyInstance): Promise<void> {
       },
     },
     async (request) => updateMeProfile(request.authUser!.publicId, request.body),
+  );
+
+  typed.post(
+    '/me/avatar-upload',
+    {
+      preHandler: [requireAuth],
+      schema: {
+        tags: ['Auth'],
+        summary: 'Generate a presigned S3 upload URL for the user profile picture',
+        security: [{ bearerAuth: [] }],
+        body: avatarUploadBodySchema,
+        response: {
+          201: z.object({
+            uploadUrl: z.string().url(),
+            objectKey: z.string(),
+            expiresInSeconds: z.number().int(),
+          }),
+        },
+      },
+    },
+    async (request, reply) => {
+      const result = await createAvatarUploadUrl(request.authUser!.publicId, request.body);
+      return reply.code(201).send(result);
+    },
   );
 }

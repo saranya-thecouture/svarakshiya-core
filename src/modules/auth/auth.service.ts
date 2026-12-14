@@ -1,4 +1,6 @@
 import crypto from 'node:crypto';
+import { GetObjectCommand, PutObjectCommand } from '@aws-sdk/client-s3';
+import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
 import bcrypt from 'bcryptjs';
 import { and, eq, isNull, or } from 'drizzle-orm';
 import { OAuth2Client } from 'google-auth-library';
@@ -15,7 +17,9 @@ import {
 import { AppError } from '../../lib/errors.js';
 import { hashToken, signAccessToken, signRefreshToken, verifyRefreshToken } from '../../lib/jwt.js';
 import { getUserAuthContext } from '../../lib/rbac.js';
+import { s3Client } from '../../lib/s3.js';
 import type {
+  AvatarUploadBody,
   GoogleAuthBody,
   GoogleLinkBody,
   LoginBody,
@@ -99,7 +103,7 @@ async function issueSessionTokens(userId: number, publicId: string, deviceInfo?:
       email: authCtx.email,
       firstName: profile?.firstName ?? authCtx.username,
       lastName: profile?.lastName ?? null,
-      avatarUrl: profile?.avatarUrl ?? null,
+      avatarUrl: await resolveAvatarUrl(profile?.avatarUrl),
       roles: authCtx.roles,
       permissions: authCtx.permissions,
       maxRank: authCtx.maxRank,
@@ -399,6 +403,90 @@ export async function revokeRefreshToken(refreshToken: string): Promise<void> {
     .where(and(eq(refreshTokens.tokenHash, tokenHash), isNull(refreshTokens.revokedAt)));
 }
 
+function calculateAge(dateStr: string): number {
+  const parts = dateStr.split('-').map(Number);
+  const year = parts[0] ?? 0;
+  const month = parts[1] ?? 0;
+  const day = parts[2] ?? 0;
+  const dob = new Date(Date.UTC(year, month - 1, day));
+  if (
+    Number.isNaN(dob.getTime()) ||
+    dob.getUTCFullYear() !== year ||
+    dob.getUTCMonth() !== month - 1 ||
+    dob.getUTCDate() !== day ||
+    year < 1900
+  ) {
+    throw new AppError(400, 'VALIDATION_ERROR', 'Enter a valid birthday');
+  }
+  const now = new Date();
+  if (dob.getTime() > now.getTime()) {
+    throw new AppError(400, 'VALIDATION_ERROR', 'Birthday cannot be in the future');
+  }
+  let age = now.getUTCFullYear() - year;
+  const monthDiff = now.getUTCMonth() + 1 - month;
+  if (monthDiff < 0 || (monthDiff === 0 && now.getUTCDate() < day)) {
+    age -= 1;
+  }
+  return Math.max(0, age);
+}
+
+async function resolveAvatarUrl(raw: string | null | undefined): Promise<string | null> {
+  if (!raw) return null;
+  if (raw.startsWith('http://') || raw.startsWith('https://')) return raw;
+  try {
+    const command = new GetObjectCommand({ Bucket: env.S3_BUCKET, Key: raw });
+    return await getSignedUrl(
+      s3Client as unknown as Parameters<typeof getSignedUrl>[0],
+      command as unknown as Parameters<typeof getSignedUrl>[1],
+      { expiresIn: 60 * 60 * 24 },
+    );
+  } catch {
+    return null;
+  }
+}
+
+function computeProfileCompletion(profile: {
+  firstName: string | null;
+  avatarUrl: string | null;
+  bio: string | null;
+  dateOfBirth: string | null;
+  gender: string | null;
+  state: string | null;
+  city: string | null;
+}): number {
+  const checks = [
+    Boolean(profile.firstName?.trim()),
+    Boolean(profile.avatarUrl?.trim()),
+    Boolean(profile.bio?.trim()),
+    Boolean(profile.dateOfBirth),
+    Boolean(profile.gender?.trim()),
+    Boolean(profile.state?.trim()),
+    Boolean(profile.city?.trim()),
+  ];
+  const filled = checks.filter(Boolean).length;
+  return Math.round((filled / checks.length) * 100);
+}
+
+export async function createAvatarUploadUrl(publicId: string, input: AvatarUploadBody) {
+  const safeName = input.fileName.replace(/[^a-zA-Z0-9._-]/g, '_');
+  const objectKey = `avatars/${publicId}/${crypto.randomUUID()}-${safeName}`;
+  const expiresInSeconds = 900;
+
+  const command = new PutObjectCommand({
+    Bucket: env.S3_BUCKET,
+    Key: objectKey,
+    ContentType: input.mimeType,
+  });
+
+  const uploadUrl = await getSignedUrl(
+    s3Client as unknown as Parameters<typeof getSignedUrl>[0],
+    command as unknown as Parameters<typeof getSignedUrl>[1],
+    { expiresIn: expiresInSeconds },
+  );
+
+  return { uploadUrl, objectKey, expiresInSeconds };
+}
+
 /**
  * Updates the signed-in user's own profile. Only the fields present in the body are
  * touched, so a partial update never blanks the rest. Returns the full /me payload
@@ -411,6 +499,24 @@ export async function updateMeProfile(publicId: string, input: UpdateMeBody) {
   if (input.firstName !== undefined) patch.firstName = input.firstName;
   if (input.lastName !== undefined) patch.lastName = input.lastName || null;
   if (input.bio !== undefined) patch.bio = input.bio || null;
+  if (input.avatarKey !== undefined) {
+    if (input.avatarKey !== null && !input.avatarKey.startsWith(`avatars/${publicId}/`)) {
+      throw new AppError(400, 'VALIDATION_ERROR', 'Invalid avatar key for this user');
+    }
+    patch.avatarUrl = input.avatarKey;
+  }
+  if (input.dateOfBirth !== undefined) {
+    if (input.dateOfBirth === null) {
+      patch.dateOfBirth = null;
+      patch.age = null;
+    } else {
+      patch.age = calculateAge(input.dateOfBirth);
+      patch.dateOfBirth = input.dateOfBirth;
+    }
+  }
+  if (input.gender !== undefined) patch.gender = input.gender;
+  if (input.city !== undefined) patch.city = input.city || null;
+  if (input.state !== undefined) patch.state = input.state || null;
 
   if (Object.keys(patch).length > 0) {
     const [updated] = await db
@@ -448,6 +554,10 @@ export async function getMeProfile(publicId: string) {
       headline: userProfiles.headline,
       bio: userProfiles.bio,
       location: userProfiles.location,
+      dateOfBirth: userProfiles.dateOfBirth,
+      gender: userProfiles.gender,
+      city: userProfiles.city,
+      state: userProfiles.state,
       socialLinks: userProfiles.socialLinks,
       isPublic: userProfiles.isPublic,
     })
@@ -458,6 +568,13 @@ export async function getMeProfile(publicId: string) {
   if (!userRow || !profile) {
     throw new AppError(404, 'PROFILE_NOT_FOUND', 'User profile not found');
   }
+
+  const avatarUrl = await resolveAvatarUrl(profile.avatarUrl);
+  const completionPercent = computeProfileCompletion(profile);
+  const validGender: 'Male' | 'Female' | 'Other' | null =
+    profile.gender === 'Male' || profile.gender === 'Female' || profile.gender === 'Other'
+      ? profile.gender
+      : null;
 
   return {
     user: {
@@ -471,10 +588,15 @@ export async function getMeProfile(publicId: string) {
     profile: {
       firstName: profile.firstName,
       lastName: profile.lastName,
-      avatarUrl: profile.avatarUrl,
+      avatarUrl,
       headline: profile.headline,
       bio: profile.bio,
       location: profile.location,
+      dateOfBirth: profile.dateOfBirth,
+      gender: validGender,
+      city: profile.city,
+      state: profile.state,
+      completionPercent,
       socialLinks: profile.socialLinks ?? null,
       isPublic: profile.isPublic,
     },

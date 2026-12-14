@@ -57,6 +57,12 @@ const ALL_ENV_API_PERMISSIONS = [
   { method: 'GET', routePattern: '/api/v1/auth/me', isPublic: false, permissionKey: null },
   { method: 'PATCH', routePattern: '/api/v1/auth/me', isPublic: false, permissionKey: null },
   {
+    method: 'POST',
+    routePattern: '/api/v1/auth/me/avatar-upload',
+    isPublic: false,
+    permissionKey: null,
+  },
+  {
     method: 'GET',
     routePattern: '/api/v1/courses',
     isPublic: false,
