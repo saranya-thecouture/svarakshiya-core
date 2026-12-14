@@ -4,6 +4,7 @@ import { db } from '../db/index.js';
 import {
   apiPermissions,
   permissions,
+  refreshTokens,
   rolePermissions,
   roles,
   userRoles,
@@ -148,6 +149,25 @@ export async function authenticateToken(token: string): Promise<AuthUserContext>
     payload = await verifyAccessToken(token);
   } catch {
     throw new AppError(401, 'INVALID_TOKEN', 'Access token is invalid or expired');
+  }
+
+  if (payload.sid !== undefined) {
+    const [sessionRow] = await db
+      .select({
+        revokedAt: refreshTokens.revokedAt,
+        expiresAt: refreshTokens.expiresAt,
+      })
+      .from(refreshTokens)
+      .where(and(eq(refreshTokens.id, payload.sid), isNull(refreshTokens.deletedAt)))
+      .limit(1);
+
+    if (!sessionRow || sessionRow.revokedAt || sessionRow.expiresAt <= new Date()) {
+      throw new AppError(
+        401,
+        'SESSION_REVOKED',
+        'You have been logged out because another device signed in',
+      );
+    }
   }
 
   return getUserAuthContext(payload.sub);
