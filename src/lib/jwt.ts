@@ -7,11 +7,12 @@ const refreshSecret = new TextEncoder().encode(env.JWT_REFRESH_SECRET);
 
 export interface AccessTokenPayload {
   sub: string;
+  sid?: number;
   jti?: string;
 }
 
-export async function signAccessToken(publicUserId: string): Promise<string> {
-  return new SignJWT({ sub: publicUserId })
+export async function signAccessToken(publicUserId: string, sessionId?: number): Promise<string> {
+  return new SignJWT({ sub: publicUserId, ...(sessionId !== undefined ? { sid: sessionId } : {}) })
     .setProtectedHeader({ alg: 'HS256' })
     .setIssuedAt()
     .setExpirationTime(env.JWT_ACCESS_EXPIRES_IN)
@@ -23,7 +24,10 @@ export async function verifyAccessToken(token: string): Promise<AccessTokenPaylo
   if (typeof payload.sub !== 'string') {
     throw new Error('Invalid access token subject');
   }
-  return { sub: payload.sub };
+  return {
+    sub: payload.sub,
+    sid: typeof payload.sid === 'number' ? payload.sid : undefined,
+  };
 }
 
 export async function signRefreshToken(

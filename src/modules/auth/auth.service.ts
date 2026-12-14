@@ -2,7 +2,7 @@ import crypto from 'node:crypto';
 import { GetObjectCommand, PutObjectCommand } from '@aws-sdk/client-s3';
 import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
 import bcrypt from 'bcryptjs';
-import { and, eq, isNull, or } from 'drizzle-orm';
+import { and, asc, eq, gt, inArray, isNull, or } from 'drizzle-orm';
 import { OAuth2Client } from 'google-auth-library';
 import { env } from '../../config/env.js';
 import { db } from '../../db/index.js';
@@ -29,6 +29,7 @@ import type {
 
 const BCRYPT_ROUNDS = 12;
 const DEFAULT_ROLE_SLUG = 'default';
+const MAX_CONCURRENT_DEVICES = 2;
 
 const googleClient = env.GOOGLE_CLIENT_ID ? new OAuth2Client(env.GOOGLE_CLIENT_ID) : null;
 
@@ -67,18 +68,49 @@ function generateUsernameCandidate(email: string): string {
   return `${base.slice(0, 20)}_${suffix}`;
 }
 
-async function issueSessionTokens(userId: number, publicId: string, deviceInfo?: string) {
-  const [accessToken, refresh] = await Promise.all([
-    signAccessToken(publicId),
-    signRefreshToken(publicId),
-  ]);
+async function issueSessionTokens(
+  userId: number,
+  publicId: string,
+  deviceInfo?: string,
+  enforceDeviceLimit = true,
+) {
+  const now = new Date();
+  if (enforceDeviceLimit) {
+    const activeSessions = await db
+      .select({ id: refreshTokens.id })
+      .from(refreshTokens)
+      .where(
+        and(
+          eq(refreshTokens.userId, userId),
+          isNull(refreshTokens.revokedAt),
+          isNull(refreshTokens.deletedAt),
+          gt(refreshTokens.expiresAt, now),
+        ),
+      )
+      .orderBy(asc(refreshTokens.createdAt), asc(refreshTokens.id));
 
-  await db.insert(refreshTokens).values({
-    userId,
-    tokenHash: refresh.tokenHash,
-    deviceInfo: deviceInfo ?? null,
-    expiresAt: refresh.expiresAt,
-  });
+    const excessCount = activeSessions.length - (MAX_CONCURRENT_DEVICES - 1);
+    if (excessCount > 0) {
+      const idsToRevoke = activeSessions.slice(0, excessCount).map((s) => s.id);
+      await db
+        .update(refreshTokens)
+        .set({ revokedAt: now })
+        .where(inArray(refreshTokens.id, idsToRevoke));
+    }
+  }
+
+  const refresh = await signRefreshToken(publicId);
+  const [insertedRefresh] = await db
+    .insert(refreshTokens)
+    .values({
+      userId,
+      tokenHash: refresh.tokenHash,
+      deviceInfo: deviceInfo ?? null,
+      expiresAt: refresh.expiresAt,
+    })
+    .returning({ id: refreshTokens.id });
+
+  const accessToken = await signAccessToken(publicId, insertedRefresh?.id);
 
   const [authCtx, profile] = await Promise.all([
     getUserAuthContext(publicId),
@@ -392,7 +424,7 @@ export async function rotateRefreshToken(refreshToken: string, deviceInfo?: stri
     .set({ revokedAt: new Date() })
     .where(eq(refreshTokens.id, stored.id));
 
-  return issueSessionTokens(stored.userId, payload.sub, deviceInfo);
+  return issueSessionTokens(stored.userId, payload.sub, deviceInfo, false);
 }
 
 export async function revokeRefreshToken(refreshToken: string): Promise<void> {

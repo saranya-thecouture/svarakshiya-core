@@ -59,7 +59,11 @@ export async function authRoutes(app: FastifyInstance): Promise<void> {
         },
       },
     },
-    async (request) => loginWithPassword(request.body),
+    async (request) =>
+      loginWithPassword({
+        ...request.body,
+        deviceInfo: request.body.deviceInfo ?? request.headers['user-agent']?.slice(0, 200),
+      }),
   );
 
   typed.post(
@@ -74,7 +78,11 @@ export async function authRoutes(app: FastifyInstance): Promise<void> {
         },
       },
     },
-    async (request) => loginOrRegisterWithGoogle(request.body),
+    async (request) =>
+      loginOrRegisterWithGoogle({
+        ...request.body,
+        deviceInfo: request.body.deviceInfo ?? request.headers['user-agent']?.slice(0, 200),
+      }),
   );
 
   typed.post(
@@ -89,7 +97,11 @@ export async function authRoutes(app: FastifyInstance): Promise<void> {
         },
       },
     },
-    async (request) => linkGoogleAccount(request.body),
+    async (request) =>
+      linkGoogleAccount({
+        ...request.body,
+        deviceInfo: request.body.deviceInfo ?? request.headers['user-agent']?.slice(0, 200),
+      }),
   );
 
   typed.post(
@@ -104,7 +116,11 @@ export async function authRoutes(app: FastifyInstance): Promise<void> {
         },
       },
     },
-    async (request) => rotateRefreshToken(request.body.refreshToken, request.body.deviceInfo),
+    async (request) =>
+      rotateRefreshToken(
+        request.body.refreshToken,
+        request.body.deviceInfo ?? request.headers['user-agent']?.slice(0, 200),
+      ),
   );
 
   typed.post(
