@@ -79,6 +79,12 @@ export const meResponseSchema = z.object({
     headline: z.string().nullable(),
     bio: z.string().nullable(),
     location: z.string().nullable(),
+    dateOfBirth: z.string().nullable(),
+    gender: z.enum(['Male', 'Female', 'Other']).nullable(),
+    city: z.string().nullable(),
+    state: z.string().nullable(),
+    country: z.string().nullable(),
+    completionPercent: z.number().int().min(0).max(100),
     socialLinks: z.record(z.string(), z.string()).nullable(),
     isPublic: z.boolean(),
   }),
@@ -101,7 +107,29 @@ export const updateMeBodySchema = z.object({
   firstName: z.string().trim().min(1, 'Enter your first name').max(50).optional(),
   lastName: z.string().trim().max(50).nullable().optional(),
   bio: z.string().trim().max(2000).nullable().optional(),
+  avatarKey: z.string().trim().min(1).max(500).nullable().optional(),
+  dateOfBirth: z
+    .string()
+    .regex(/^\d{4}-\d{2}-\d{2}$/, 'Use YYYY-MM-DD format')
+    .nullable()
+    .optional(),
+  gender: z.enum(['Male', 'Female', 'Other']).nullable().optional(),
+  city: z.string().trim().min(1).max(100).nullable().optional(),
+  state: z.string().trim().min(1).max(100).nullable().optional(),
+  country: z.string().trim().min(1).max(100).nullable().optional(),
 });
+
+export const avatarUploadBodySchema = z.object({
+  fileName: z.string().trim().min(1).max(200),
+  mimeType: z.enum(['image/jpeg', 'image/png', 'image/webp', 'image/gif']),
+  sizeBytes: z
+    .number()
+    .int()
+    .positive()
+    .max(5 * 1024 * 1024, 'Image must be 5 MB or smaller'),
+});
+
+export type AvatarUploadBody = z.infer<typeof avatarUploadBodySchema>;
 
 export type UpdateMeBody = z.infer<typeof updateMeBodySchema>;
 export type RegisterBody = z.infer<typeof registerBodySchema>;
