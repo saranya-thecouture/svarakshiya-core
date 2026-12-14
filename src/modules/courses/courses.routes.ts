@@ -23,7 +23,55 @@ import {
 } from '../../lib/video-stream.js';
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-const AUTO_COMPLETE_COVERAGE_PERCENT = 90;
+const AUTO_COMPLETE_COVERAGE_PERCENT = 100;
+
+async function isPreviousLessonIncomplete(
+  courseInternalId: number,
+  targetLessonInternalId: number,
+  userId: number,
+): Promise<boolean> {
+  const modRows = await db
+    .select({ id: modules.id })
+    .from(modules)
+    .where(and(eq(modules.courseId, courseInternalId), isNull(modules.deletedAt)))
+    .orderBy(asc(modules.position), asc(modules.id));
+
+  const modIds = modRows.map((m) => m.id);
+  if (modIds.length === 0) return false;
+
+  const modOrder = new Map(modIds.map((id, idx) => [id, idx]));
+  const rawLessons = await db
+    .select({
+      id: lessons.id,
+      moduleId: lessons.moduleId,
+      position: lessons.position,
+    })
+    .from(lessons)
+    .where(and(inArray(lessons.moduleId, modIds), isNull(lessons.deletedAt)))
+    .orderBy(asc(lessons.position), asc(lessons.id));
+
+  rawLessons.sort((a, b) => (modOrder.get(a.moduleId) ?? 0) - (modOrder.get(b.moduleId) ?? 0));
+
+  const idx = rawLessons.findIndex((l) => l.id === targetLessonInternalId);
+  if (idx <= 0) return false;
+
+  const prevLesson = rawLessons[idx - 1];
+  if (!prevLesson) return false;
+
+  const [prevProg] = await db
+    .select({ isCompleted: lessonProgress.isCompleted })
+    .from(lessonProgress)
+    .where(
+      and(
+        eq(lessonProgress.userId, userId),
+        eq(lessonProgress.lessonId, prevLesson.id),
+        isNull(lessonProgress.deletedAt),
+      ),
+    )
+    .limit(1);
+
+  return !prevProg?.isCompleted;
+}
 
 function mergeWatchedRanges(
   existing: [number, number][],
@@ -139,6 +187,7 @@ const lessonDetailSchema = z.object({
   lastPositionSeconds: z.number().int(),
   progressPercent: z.number().int(),
   isCompleted: z.boolean(),
+  isLocked: z.boolean(),
   resources: z.array(resourceSchema),
 });
 
@@ -198,11 +247,21 @@ export async function coursesRoutes(app: FastifyInstance): Promise<void> {
       }
 
       const { userId, maxRank } = request.authUser;
-      const courseRows = await db
+      const allCourseRows = await db
         .select()
         .from(courses)
         .where(and(eq(courses.status, 'published'), isNull(courses.deletedAt)))
         .orderBy(asc(courses.minRoleRank), asc(courses.id));
+
+      // Show all unlocked courses (<= maxRank) plus only the immediate next rank as locked.
+      // TODO: Scope visibility and rank checks by course track/set (e.g. Tailoring vs Folk Art)
+      // when multi-track programs are introduced so Bronze in one track does not unlock another.
+      const nextLockedRank =
+        allCourseRows.find((c) => c.minRoleRank > maxRank)?.minRoleRank ?? null;
+      const courseRows = allCourseRows.filter(
+        (c) =>
+          c.minRoleRank <= maxRank || (nextLockedRank !== null && c.minRoleRank === nextLockedRank),
+      );
 
       if (courseRows.length === 0) {
         return { courses: [], maxRank };
@@ -396,6 +455,12 @@ export async function coursesRoutes(app: FastifyInstance): Promise<void> {
         }
       }
 
+      const moduleOrder = new Map(moduleRows.map((m, idx) => [m.id, idx]));
+      lessonRows.sort(
+        (a, b) => (moduleOrder.get(a.moduleId) ?? 0) - (moduleOrder.get(b.moduleId) ?? 0),
+      );
+
+      const canBypassLock = request.authUser.permissions.includes('admin:access');
       const lessonsByModule = new Map<number, z.infer<typeof lessonDetailSchema>[]>();
       const coverageItems: {
         durationSeconds: number;
@@ -405,10 +470,13 @@ export async function coursesRoutes(app: FastifyInstance): Promise<void> {
       let totalLessons = 0;
       let completedLessons = 0;
       let totalDurationSeconds = 0;
+      let prevLessonCompleted = true;
 
       for (const l of lessonRows) {
         const prog = progressByLesson.get(l.id);
         const isCompleted = prog?.isCompleted ?? false;
+        const isLocked = !canBypassLock && !prevLessonCompleted;
+        prevLessonCompleted = isCompleted;
         const watchedSeconds = prog?.watchedSeconds ?? 0;
         const lastPositionSeconds = prog?.lastPositionSeconds ?? 0;
         const lessonProgressPercent = computeLessonCoveragePercent(
@@ -439,6 +507,7 @@ export async function coursesRoutes(app: FastifyInstance): Promise<void> {
           lastPositionSeconds,
           progressPercent: lessonProgressPercent,
           isCompleted,
+          isLocked,
           resources: resourcesByLesson.get(l.id) ?? [],
         });
         lessonsByModule.set(l.moduleId, list);
@@ -546,6 +615,17 @@ export async function coursesRoutes(app: FastifyInstance): Promise<void> {
 
       if (!lessonRow) {
         throw new AppError(404, 'NOT_FOUND', 'Lesson not found in this course');
+      }
+
+      if (
+        !request.authUser.permissions.includes('admin:access') &&
+        (await isPreviousLessonIncomplete(courseRow.id, lessonRow.lesson.id, userId))
+      ) {
+        throw new AppError(
+          403,
+          'LESSON_LOCKED',
+          'Complete the previous lesson to 100% to unlock this lesson',
+        );
       }
 
       const [existing] = await db
@@ -782,6 +862,17 @@ export async function coursesRoutes(app: FastifyInstance): Promise<void> {
         throw new AppError(404, 'NOT_FOUND', 'Lesson not found');
       }
 
+      if (
+        !request.authUser.permissions.includes('admin:access') &&
+        (await isPreviousLessonIncomplete(courseRow.id, lessonRow.id, request.authUser.userId))
+      ) {
+        throw new AppError(
+          403,
+          'LESSON_LOCKED',
+          'Complete the previous lesson to 100% to unlock this lesson',
+        );
+      }
+
       const apiBaseUrl = `${request.protocol}://${request.headers.host ?? 'localhost:4000'}`;
       const playback = await getLessonPlayback(lessonRow.videoProviderId, {
         lessonPublicId: lessonRow.publicId,
@@ -864,6 +955,17 @@ export async function coursesRoutes(app: FastifyInstance): Promise<void> {
         throw new AppError(404, 'NOT_FOUND', 'Lesson not found');
       }
 
+      if (
+        !request.authUser.permissions.includes('admin:access') &&
+        (await isPreviousLessonIncomplete(courseRow.id, lessonRow.id, request.authUser.userId))
+      ) {
+        throw new AppError(
+          403,
+          'LESSON_LOCKED',
+          'Complete the previous lesson to 100% to unlock this lesson',
+        );
+      }
+
       const init = await initLessonVideoUpload({
         lessonPublicId: lessonRow.publicId,
         title: lessonRow.title,
@@ -933,6 +1035,17 @@ export async function coursesRoutes(app: FastifyInstance): Promise<void> {
 
       if (!lessonRow) {
         throw new AppError(404, 'NOT_FOUND', 'Lesson not found');
+      }
+
+      if (
+        !request.authUser.permissions.includes('admin:access') &&
+        (await isPreviousLessonIncomplete(courseRow.id, lessonRow.id, request.authUser.userId))
+      ) {
+        throw new AppError(
+          403,
+          'LESSON_LOCKED',
+          'Complete the previous lesson to 100% to unlock this lesson',
+        );
       }
 
       const initialVideoProviderId = request.body.videoProviderId;
