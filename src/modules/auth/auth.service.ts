@@ -29,7 +29,7 @@ import type {
 
 const BCRYPT_ROUNDS = 12;
 const DEFAULT_ROLE_SLUG = 'default';
-const MAX_CONCURRENT_DEVICES = 2;
+const MAX_CONCURRENT_DEVICES = 1;
 
 const googleClient = env.GOOGLE_CLIENT_ID ? new OAuth2Client(env.GOOGLE_CLIENT_ID) : null;
 
