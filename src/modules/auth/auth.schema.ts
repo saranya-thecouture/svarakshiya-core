@@ -83,6 +83,7 @@ export const meResponseSchema = z.object({
     gender: z.enum(['Male', 'Female', 'Other']).nullable(),
     city: z.string().nullable(),
     state: z.string().nullable(),
+    country: z.string().nullable(),
     completionPercent: z.number().int().min(0).max(100),
     socialLinks: z.record(z.string(), z.string()).nullable(),
     isPublic: z.boolean(),
@@ -115,6 +116,7 @@ export const updateMeBodySchema = z.object({
   gender: z.enum(['Male', 'Female', 'Other']).nullable().optional(),
   city: z.string().trim().min(1).max(100).nullable().optional(),
   state: z.string().trim().min(1).max(100).nullable().optional(),
+  country: z.string().trim().min(1).max(100).nullable().optional(),
 });
 
 export const avatarUploadBodySchema = z.object({
