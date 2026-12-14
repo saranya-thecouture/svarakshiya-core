@@ -64,6 +64,7 @@ export const userProfiles = pgTable('user_profiles', {
   gender: text('gender'),
   city: text('city'),
   state: text('state'),
+  country: text('country'),
   socialLinks: jsonb('social_links').$type<Record<string, string>>(),
   isPublic: boolean('is_public').default(true).notNull(),
   ...timestamps,

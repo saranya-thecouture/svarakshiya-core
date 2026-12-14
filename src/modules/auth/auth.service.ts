@@ -453,6 +453,7 @@ function computeProfileCompletion(profile: {
   gender: string | null;
   state: string | null;
   city: string | null;
+  country: string | null;
 }): number {
   const checks = [
     Boolean(profile.firstName?.trim()),
@@ -462,6 +463,7 @@ function computeProfileCompletion(profile: {
     Boolean(profile.gender?.trim()),
     Boolean(profile.state?.trim()),
     Boolean(profile.city?.trim()),
+    Boolean(profile.country?.trim()),
   ];
   const filled = checks.filter(Boolean).length;
   return Math.round((filled / checks.length) * 100);
@@ -517,6 +519,7 @@ export async function updateMeProfile(publicId: string, input: UpdateMeBody) {
   if (input.gender !== undefined) patch.gender = input.gender;
   if (input.city !== undefined) patch.city = input.city || null;
   if (input.state !== undefined) patch.state = input.state || null;
+  if (input.country !== undefined) patch.country = input.country || null;
 
   if (Object.keys(patch).length > 0) {
     const [updated] = await db
@@ -558,6 +561,7 @@ export async function getMeProfile(publicId: string) {
       gender: userProfiles.gender,
       city: userProfiles.city,
       state: userProfiles.state,
+      country: userProfiles.country,
       socialLinks: userProfiles.socialLinks,
       isPublic: userProfiles.isPublic,
     })
@@ -596,6 +600,7 @@ export async function getMeProfile(publicId: string) {
       gender: validGender,
       city: profile.city,
       state: profile.state,
+      country: profile.country,
       completionPercent,
       socialLinks: profile.socialLinks ?? null,
       isPublic: profile.isPublic,
