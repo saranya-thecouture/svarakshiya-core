@@ -18,6 +18,8 @@ import { AppError } from '../../lib/errors.js';
 import { hashToken, signAccessToken, signRefreshToken, verifyRefreshToken } from '../../lib/jwt.js';
 import { getUserAuthContext } from '../../lib/rbac.js';
 import { s3Client } from '../../lib/s3.js';
+import { getPreferenceString } from '../config/config.service.js';
+import { sendTemplatedEmail } from '../mail/mail.service.js';
 import type {
   AvatarUploadBody,
   GoogleAuthBody,
@@ -210,7 +212,28 @@ export async function registerWithPassword(input: RegisterBody, deviceInfo?: str
     return newUser;
   });
 
+  void sendRegistrationWelcomeEmail(input.email, input.firstName, input.username);
   return issueSessionTokens(created.id, created.publicId, deviceInfo);
+}
+
+function sendRegistrationWelcomeEmail(email: string, studentName: string, username: string): void {
+  void (async () => {
+    const templateKey = await getPreferenceString(
+      'registration_email_template_key',
+      'email_registration_welcome',
+    );
+    await sendTemplatedEmail({
+      to: email,
+      templateKey,
+      variables: {
+        student_name: studentName || username,
+        email,
+        username,
+      },
+    });
+  })().catch((err) => {
+    console.warn('Registration welcome email failed:', err);
+  });
 }
 
 export async function loginWithPassword(input: LoginBody) {
@@ -338,6 +361,11 @@ export async function loginOrRegisterWithGoogle(input: GoogleAuthBody) {
     return newUser;
   });
 
+  void sendRegistrationWelcomeEmail(
+    google.email,
+    google.firstName || google.email.split('@')[0] || 'Learner',
+    google.email.split('@')[0] || 'learner',
+  );
   return issueSessionTokens(created.id, created.publicId, input.deviceInfo);
 }
 

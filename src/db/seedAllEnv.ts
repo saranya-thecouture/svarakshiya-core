@@ -3,13 +3,18 @@ import { and, eq, isNull, notInArray } from 'drizzle-orm';
 import { db, pool } from './seedDb.js';
 import {
   apiPermissions,
+  appPreferences,
+  featureFlags,
   permissions,
   rolePermissions,
   roles,
+  templates,
   userProfiles,
   userRoles,
   users,
 } from './schema.js';
+import { env } from '../config/env.js';
+import { DEFAULT_TEMPLATE_SEEDS } from '../modules/config/email-templates.defaults.js';
 
 const ALL_ENV_ROLES = [
   { slug: 'default', name: 'Default Member', rank: 0, isSystem: true },
@@ -416,6 +421,90 @@ const ALL_ENV_API_PERMISSIONS = [
     isPublic: false,
     permissionKey: 'admin:access',
   },
+  {
+    method: 'GET',
+    routePattern: '/api/v1/config',
+    isPublic: true,
+    permissionKey: null,
+  },
+  {
+    method: 'GET',
+    routePattern: '/api/v1/admin/feature-flags',
+    isPublic: false,
+    permissionKey: 'admin:access',
+  },
+  {
+    method: 'POST',
+    routePattern: '/api/v1/admin/feature-flags',
+    isPublic: false,
+    permissionKey: 'admin:access',
+  },
+  {
+    method: 'PATCH',
+    routePattern: '/api/v1/admin/feature-flags/:key',
+    isPublic: false,
+    permissionKey: 'admin:access',
+  },
+  {
+    method: 'DELETE',
+    routePattern: '/api/v1/admin/feature-flags/:key',
+    isPublic: false,
+    permissionKey: 'admin:access',
+  },
+  {
+    method: 'GET',
+    routePattern: '/api/v1/admin/app-preferences',
+    isPublic: false,
+    permissionKey: 'admin:access',
+  },
+  {
+    method: 'POST',
+    routePattern: '/api/v1/admin/app-preferences',
+    isPublic: false,
+    permissionKey: 'admin:access',
+  },
+  {
+    method: 'PATCH',
+    routePattern: '/api/v1/admin/app-preferences/:key',
+    isPublic: false,
+    permissionKey: 'admin:access',
+  },
+  {
+    method: 'DELETE',
+    routePattern: '/api/v1/admin/app-preferences/:key',
+    isPublic: false,
+    permissionKey: 'admin:access',
+  },
+  {
+    method: 'GET',
+    routePattern: '/api/v1/admin/templates',
+    isPublic: false,
+    permissionKey: 'admin:access',
+  },
+  {
+    method: 'POST',
+    routePattern: '/api/v1/admin/templates',
+    isPublic: false,
+    permissionKey: 'admin:access',
+  },
+  {
+    method: 'PATCH',
+    routePattern: '/api/v1/admin/templates/:key',
+    isPublic: false,
+    permissionKey: 'admin:access',
+  },
+  {
+    method: 'DELETE',
+    routePattern: '/api/v1/admin/templates/:key',
+    isPublic: false,
+    permissionKey: 'admin:access',
+  },
+  {
+    method: 'POST',
+    routePattern: '/api/v1/admin/templates/:key/test-send',
+    isPublic: false,
+    permissionKey: 'admin:access',
+  },
 ] as const;
 
 const BCRYPT_ROUNDS = 12;
@@ -602,6 +691,93 @@ async function seedAllEnv(): Promise<void> {
   }
 
   await seedBaseUsers(roleIdBySlug);
+
+  // Seed default templates, feature flags, and application preferences idempotently
+  for (const tpl of DEFAULT_TEMPLATE_SEEDS) {
+    const [existing] = await db
+      .select({ id: templates.id })
+      .from(templates)
+      .where(and(eq(templates.key, tpl.key), isNull(templates.deletedAt)))
+      .limit(1);
+    if (!existing) {
+      await db.insert(templates).values({
+        key: tpl.key,
+        name: tpl.name,
+        channel: tpl.channel,
+        subject: tpl.subject,
+        bodyHtml: tpl.bodyHtml,
+        bodyText: tpl.bodyText,
+        variables: tpl.variables,
+        isActive: true,
+      });
+    }
+  }
+
+  const defaultFlags = [
+    {
+      key: 'dm_enabled',
+      value: 'true',
+      valueType: 'boolean' as const,
+      description: 'Enable direct messages between community members',
+    },
+    {
+      key: 'support_chat_enabled',
+      value: 'true',
+      valueType: 'boolean' as const,
+      description: 'Enable the Support chat section for learners and staff',
+    },
+    {
+      key: 'course_resources_enabled',
+      value: 'false',
+      valueType: 'boolean' as const,
+      description: 'Show course-level downloadable resources',
+    },
+    {
+      key: 'signup_otp_required',
+      value: 'false',
+      valueType: 'boolean' as const,
+      description: 'Require email OTP confirmation before activating new signups',
+    },
+  ];
+  for (const f of defaultFlags) {
+    await db.insert(featureFlags).values(f).onConflictDoNothing({ target: featureFlags.key });
+  }
+
+  const defaultPrefs = [
+    {
+      key: 'email_from_address',
+      value: env.MAIL_FROM_DEFAULT,
+      valueType: 'string' as const,
+      description: 'Sender email address used for outbound transactional emails',
+    },
+    {
+      key: 'email_from_name',
+      value: 'Svarakshiya Institute of Fashion Academy',
+      valueType: 'string' as const,
+      description: 'Display name shown alongside the sender email address',
+    },
+    {
+      key: 'registration_email_template_key',
+      value: 'email_registration_welcome',
+      valueType: 'template_key' as const,
+      description: 'Template key sent when a new user registers',
+    },
+    {
+      key: 'purchase_email_template_key',
+      value: 'email_purchase_success',
+      valueType: 'template_key' as const,
+      description: 'Template key sent after successful course/masterclass payment',
+    },
+    {
+      key: 'support_contact_email',
+      value: env.MAIL_FROM_DEFAULT,
+      valueType: 'string' as const,
+      description: 'Support email linked in email footers',
+    },
+  ];
+  for (const p of defaultPrefs) {
+    await db.insert(appPreferences).values(p).onConflictDoNothing({ target: appPreferences.key });
+  }
 
   // Ensure any users created before RBAC was seeded receive the default role
   const defaultRoleId = roleIdBySlug.get('default');

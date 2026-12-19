@@ -19,6 +19,7 @@ import {
 import { AppError } from '../../lib/errors.js';
 import { requireAuth } from '../../lib/rbac.js';
 import { broadcastToUsers } from '../community/community.ws.js';
+import { isFeatureEnabled } from '../config/config.service.js';
 import { createAndBroadcastNotifications } from '../notifications/notifications.service.js';
 
 const dmMessageSchema = z.object({
@@ -92,6 +93,19 @@ async function getSupportResponderIds(): Promise<number[]> {
 
 export async function messagesRoutes(app: FastifyInstance): Promise<void> {
   app.addHook('preHandler', requireAuth);
+  app.addHook('preHandler', async (request) => {
+    if (request.url.includes('/support')) {
+      const enabled = await isFeatureEnabled('support_chat_enabled', true);
+      if (!enabled) {
+        throw new AppError(403, 'FEATURE_DISABLED', 'Support chat is currently disabled');
+      }
+    } else if (request.url.includes('/contacts')) {
+      const enabled = await isFeatureEnabled('dm_enabled', true);
+      if (!enabled) {
+        throw new AppError(403, 'FEATURE_DISABLED', 'Direct messages are currently disabled');
+      }
+    }
+  });
   const typed = app.withTypeProvider<ZodTypeProvider>();
 
   typed.get(

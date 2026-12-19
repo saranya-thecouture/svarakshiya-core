@@ -595,3 +595,67 @@ export const notifications = pgTable(
     index('notifications_user_read_created_idx').on(table.userId, table.isRead, table.createdAt),
   ],
 );
+
+export const templates = pgTable(
+  'templates',
+  {
+    id: bigint('id', { mode: 'number' }).generatedAlwaysAsIdentity().primaryKey(),
+    key: text('key').notNull(),
+    name: text('name').notNull(),
+    channel: text('channel').$type<'email' | 'sms' | 'whatsapp'>().default('email').notNull(),
+    subject: text('subject'),
+    bodyHtml: text('body_html'),
+    bodyText: text('body_text').notNull(),
+    externalTemplateId: text('external_template_id'),
+    variables: jsonb('variables').$type<string[]>().default([]).notNull(),
+    isActive: boolean('is_active').default(true).notNull(),
+    updatedBy: bigint('updated_by', { mode: 'number' }).references(() => users.id, {
+      onDelete: 'set null',
+    }),
+    ...timestamps,
+  },
+  (table) => [
+    uniqueIndex('templates_key_active_idx')
+      .on(table.key)
+      .where(sql`${table.deletedAt} IS NULL`),
+    index('templates_channel_active_idx').on(table.channel, table.isActive),
+  ],
+);
+
+export const featureFlags = pgTable('feature_flags', {
+  id: bigint('id', { mode: 'number' }).generatedAlwaysAsIdentity().primaryKey(),
+  key: text('key').notNull().unique(),
+  value: text('value').notNull(),
+  valueType: text('value_type')
+    .$type<'boolean' | 'string' | 'number' | 'json'>()
+    .default('boolean')
+    .notNull(),
+  description: text('description'),
+  updatedBy: bigint('updated_by', { mode: 'number' }).references(() => users.id, {
+    onDelete: 'set null',
+  }),
+  createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+  updatedAt: timestamp('updated_at', { withTimezone: true })
+    .defaultNow()
+    .$onUpdate(() => new Date())
+    .notNull(),
+});
+
+export const appPreferences = pgTable('app_preferences', {
+  id: bigint('id', { mode: 'number' }).generatedAlwaysAsIdentity().primaryKey(),
+  key: text('key').notNull().unique(),
+  value: text('value').notNull(),
+  valueType: text('value_type')
+    .$type<'string' | 'number' | 'boolean' | 'json' | 'template_key'>()
+    .default('string')
+    .notNull(),
+  description: text('description'),
+  updatedBy: bigint('updated_by', { mode: 'number' }).references(() => users.id, {
+    onDelete: 'set null',
+  }),
+  createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+  updatedAt: timestamp('updated_at', { withTimezone: true })
+    .defaultNow()
+    .$onUpdate(() => new Date())
+    .notNull(),
+});

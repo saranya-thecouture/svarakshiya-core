@@ -19,6 +19,8 @@ import { adminRoutes } from './modules/admin/admin.routes.js';
 import { attachmentsRoutes } from './modules/attachments/attachments.routes.js';
 import { authRoutes } from './modules/auth/auth.routes.js';
 import { communityRoutes } from './modules/community/community.routes.js';
+import { adminConfigRoutes } from './modules/config/admin-config.routes.js';
+import { configRoutes } from './modules/config/config.routes.js';
 import { coursesRoutes } from './modules/courses/courses.routes.js';
 import { messagesRoutes } from './modules/messages/messages.routes.js';
 import { notificationsRoutes } from './modules/notifications/notifications.routes.js';
@@ -157,12 +159,14 @@ export async function buildApp(): Promise<FastifyInstance> {
   );
 
   await app.register(authRoutes, { prefix: '/api/v1/auth' });
+  await app.register(configRoutes, { prefix: '/api/v1/config' });
   await app.register(coursesRoutes, { prefix: '/api/v1/courses' });
   await app.register(communityRoutes, { prefix: '/api/v1/community' });
   await app.register(attachmentsRoutes, { prefix: '/api/v1/attachments' });
   await app.register(messagesRoutes, { prefix: '/api/v1/messages' });
   await app.register(notificationsRoutes, { prefix: '/api/v1/notifications' });
   await app.register(adminRoutes, { prefix: '/api/v1/admin' });
+  await app.register(adminConfigRoutes, { prefix: '/api/v1/admin' });
 
   return app;
 }
