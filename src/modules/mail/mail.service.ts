@@ -61,7 +61,7 @@ export async function sendMail(
     input.from ?? (await getPreferenceString('email_from_address', env.MAIL_FROM_DEFAULT));
   const fromName = await getPreferenceString(
     'email_from_name',
-    'Svarakshiya Institute of Fashion Academy',
+    'Svarakshiya Institute of Fashion Technology',
   );
   const formattedFrom = fromAddress.includes('<') ? fromAddress : `${fromName} <${fromAddress}>`;
 

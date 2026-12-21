@@ -61,7 +61,7 @@ export async function getRuntimeConfig(): Promise<{
 
   const preferences: Record<string, TypedConfigValue> = {
     email_from_address: env.MAIL_FROM_DEFAULT,
-    email_from_name: 'Svarakshiya Institute of Fashion Academy',
+    email_from_name: 'Svarakshiya Institute of Fashion Technology',
     registration_email_template_key: 'email_registration_welcome',
     purchase_email_template_key: 'email_purchase_success',
     support_contact_email: env.MAIL_FROM_DEFAULT,

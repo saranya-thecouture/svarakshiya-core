@@ -752,7 +752,7 @@ async function seedAllEnv(): Promise<void> {
     },
     {
       key: 'email_from_name',
-      value: 'Svarakshiya Institute of Fashion Academy',
+      value: 'Svarakshiya Institute of Fashion Technology',
       valueType: 'string' as const,
       description: 'Display name shown alongside the sender email address',
     },
