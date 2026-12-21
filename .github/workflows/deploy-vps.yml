@@ -80,4 +80,4 @@ jobs:
           ssh -i ~/.ssh/id_vps "${VPS_USER}@${VPS_HOST}" "mkdir -p ${TARGET_DIR}"
           rsync -az --delete -e "ssh -i ~/.ssh/id_vps" dist/ "${VPS_USER}@${VPS_HOST}:${TARGET_DIR}/dist/"
           rsync -az -e "ssh -i ~/.ssh/id_vps" package.json bun.lock "${VPS_USER}@${VPS_HOST}:${TARGET_DIR}/"
-          ssh -i ~/.ssh/id_vps "${VPS_USER}@${VPS_HOST}" "cd ${TARGET_DIR} && /usr/local/bin/bun install --production --frozen-lockfile && /usr/local/bin/pm2 startOrReload /var/www/svarakshiya/ecosystem.config.cjs --only ${PM2_APP} --update-env && /usr/local/bin/pm2 save"
+          ssh -i ~/.ssh/id_vps "${VPS_USER}@${VPS_HOST}" "cd ${TARGET_DIR} && /usr/local/bin/bun install --production --frozen-lockfile --ignore-scripts && /usr/local/bin/pm2 startOrReload /var/www/svarakshiya/ecosystem.config.cjs --only ${PM2_APP} --update-env && /usr/local/bin/pm2 save"
