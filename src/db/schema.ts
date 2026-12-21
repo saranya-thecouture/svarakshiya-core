@@ -659,3 +659,56 @@ export const appPreferences = pgTable('app_preferences', {
     .$onUpdate(() => new Date())
     .notNull(),
 });
+
+export const plans = pgTable(
+  'plans',
+  {
+    id: bigint('id', { mode: 'number' }).generatedAlwaysAsIdentity().primaryKey(),
+    publicId: uuid('public_id').defaultRandom().notNull().unique(),
+    slug: text('slug').notNull(),
+    name: text('name').notNull(),
+    roleId: bigint('role_id', { mode: 'number' })
+      .notNull()
+      .references(() => roles.id, { onDelete: 'restrict' }),
+    pricePaise: integer('price_paise').notNull(),
+    currency: text('currency').default('INR').notNull(),
+    billingLabel: text('billing_label').default('One-time access').notNull(),
+    features: jsonb('features').$type<string[]>().default([]).notNull(),
+    isActive: boolean('is_active').default(true).notNull(),
+    sortOrder: integer('sort_order').default(0).notNull(),
+    ...timestamps,
+  },
+  (table) => [
+    uniqueIndex('plans_slug_active_idx')
+      .on(table.slug)
+      .where(sql`${table.deletedAt} IS NULL`),
+  ],
+);
+
+export const paymentOrders = pgTable(
+  'payment_orders',
+  {
+    id: bigint('id', { mode: 'number' }).generatedAlwaysAsIdentity().primaryKey(),
+    publicId: uuid('public_id').defaultRandom().notNull().unique(),
+    userId: bigint('user_id', { mode: 'number' })
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    planId: bigint('plan_id', { mode: 'number' })
+      .notNull()
+      .references(() => plans.id, { onDelete: 'restrict' }),
+    courseId: bigint('course_id', { mode: 'number' }).references(() => courses.id, {
+      onDelete: 'set null',
+    }),
+    provider: text('provider').default('razorpay').notNull(),
+    providerOrderId: text('provider_order_id').notNull().unique(),
+    providerPaymentId: text('provider_payment_id'),
+    providerSignature: text('provider_signature'),
+    amountPaise: integer('amount_paise').notNull(),
+    currency: text('currency').default('INR').notNull(),
+    status: text('status').$type<'created' | 'paid' | 'failed'>().default('created').notNull(),
+    receipt: text('receipt').notNull(),
+    paidAt: timestamp('paid_at', { withTimezone: true }),
+    ...timestamps,
+  },
+  (table) => [index('payment_orders_user_status_idx').on(table.userId, table.status)],
+);

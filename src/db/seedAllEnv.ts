@@ -6,6 +6,7 @@ import {
   appPreferences,
   featureFlags,
   permissions,
+  plans,
   rolePermissions,
   roles,
   templates,
@@ -505,6 +506,48 @@ const ALL_ENV_API_PERMISSIONS = [
     isPublic: false,
     permissionKey: 'admin:access',
   },
+  {
+    method: 'GET',
+    routePattern: '/api/v1/payments/plans',
+    isPublic: true,
+    permissionKey: null,
+  },
+  {
+    method: 'POST',
+    routePattern: '/api/v1/payments/webhook',
+    isPublic: true,
+    permissionKey: null,
+  },
+  {
+    method: 'GET',
+    routePattern: '/api/v1/payments/my-orders',
+    isPublic: false,
+    permissionKey: null,
+  },
+  {
+    method: 'POST',
+    routePattern: '/api/v1/payments/orders',
+    isPublic: false,
+    permissionKey: null,
+  },
+  {
+    method: 'POST',
+    routePattern: '/api/v1/payments/verify',
+    isPublic: false,
+    permissionKey: null,
+  },
+  {
+    method: 'GET',
+    routePattern: '/api/v1/admin/plans',
+    isPublic: false,
+    permissionKey: 'admin:access',
+  },
+  {
+    method: 'PATCH',
+    routePattern: '/api/v1/admin/plans/:planId',
+    isPublic: false,
+    permissionKey: 'admin:access',
+  },
 ] as const;
 
 const BCRYPT_ROUNDS = 12;
@@ -779,6 +822,91 @@ async function seedAllEnv(): Promise<void> {
   ];
   for (const p of defaultPrefs) {
     await db.insert(appPreferences).values(p).onConflictDoNothing({ target: appPreferences.key });
+  }
+
+  const defaultPlans = [
+    {
+      slug: 'bronze',
+      name: 'Bronze Membership',
+      pricePaise: 129900,
+      billingLabel: 'One-time access',
+      features: [
+        'Unlock all Bronze+ masterclasses & foundation courses',
+        'Access Bronze Community channels',
+        'Downloadable pattern drafting charts',
+      ],
+      sortOrder: 10,
+    },
+    {
+      slug: 'silver',
+      name: 'Silver Membership',
+      pricePaise: 299900,
+      billingLabel: 'One-time access',
+      features: [
+        'Everything in Bronze Membership',
+        'Unlock all Silver+ blouse & pattern drafting courses',
+        'Priority Q&A community channels',
+      ],
+      sortOrder: 20,
+    },
+    {
+      slug: 'gold',
+      name: 'Gold Membership',
+      pricePaise: 499900,
+      billingLabel: 'One-time access',
+      features: [
+        'Everything in Silver Membership',
+        'Unlock all Gold+ advanced couture workshops',
+        'Direct mentor feedback threads',
+      ],
+      sortOrder: 30,
+    },
+    {
+      slug: 'platinum',
+      name: 'Platinum Membership',
+      pricePaise: 799900,
+      billingLabel: 'One-time access',
+      features: [
+        'Everything in Gold Membership',
+        'Unlock all Platinum+ boutique mastery tracks',
+        '1-on-1 fitting & drafting review support',
+      ],
+      sortOrder: 40,
+    },
+    {
+      slug: 'diamond',
+      name: 'Diamond Membership',
+      pricePaise: 1299900,
+      billingLabel: 'All-access pass',
+      features: [
+        'Full access to every course & workshop across all tiers',
+        'All exclusive community channels & bonus vaults',
+        'VIP mentor & support priority',
+      ],
+      sortOrder: 50,
+    },
+  ];
+  for (const planDef of defaultPlans) {
+    const roleId = roleIdBySlug.get(planDef.slug);
+    if (!roleId) continue;
+    const [existingPlan] = await db
+      .select({ id: plans.id })
+      .from(plans)
+      .where(and(eq(plans.slug, planDef.slug), isNull(plans.deletedAt)))
+      .limit(1);
+    if (!existingPlan) {
+      await db.insert(plans).values({
+        slug: planDef.slug,
+        name: planDef.name,
+        roleId,
+        pricePaise: planDef.pricePaise,
+        currency: 'INR',
+        billingLabel: planDef.billingLabel,
+        features: planDef.features,
+        isActive: true,
+        sortOrder: planDef.sortOrder,
+      });
+    }
   }
 
   // Ensure any users created before RBAC was seeded receive the default role

@@ -654,6 +654,34 @@
                 ['updated_at', 'timestamptz', []],
               ],
             },
+            {
+              name: 'plans',
+              cols: [
+                ['id', 'bigint', ['pk']],
+                ['public_id', 'uuid', ['uk']],
+                ['slug', 'text', ['uk']],
+                ['name', 'text', []],
+                ['role_id', 'bigint', ['fk']],
+                ['price_paise', 'integer', []],
+                ['currency', 'text', []],
+                ['is_active', 'boolean', []],
+              ],
+            },
+            {
+              name: 'payment_orders',
+              cols: [
+                ['id', 'bigint', ['pk']],
+                ['public_id', 'uuid', ['uk']],
+                ['user_id', 'bigint', ['fk']],
+                ['plan_id', 'bigint', ['fk']],
+                ['course_id', 'bigint?', ['fk']],
+                ['provider_order_id', 'text', ['uk']],
+                ['provider_payment_id', 'text?', []],
+                ['amount_paise', 'integer', []],
+                ['status', 'text', []],
+                ['paid_at', 'timestamptz?', []],
+              ],
+            },
           ],
         },
       ];
@@ -700,6 +728,10 @@
         ['notifications', 'users'],
         ['feature_flags', 'users'],
         ['app_preferences', 'users'],
+        ['plans', 'roles'],
+        ['payment_orders', 'users'],
+        ['payment_orders', 'plans'],
+        ['payment_orders', 'courses'],
       ];
 
       const board = document.getElementById('board');

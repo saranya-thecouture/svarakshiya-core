@@ -78,6 +78,13 @@
       "when": 1797672805007,
       "tag": "0010_right_zodiak",
       "breakpoints": true
+    },
+    {
+      "idx": 11,
+      "version": "7",
+      "when": 1797885245664,
+      "tag": "0011_stiff_dracula",
+      "breakpoints": true
     }
   ]
 }
