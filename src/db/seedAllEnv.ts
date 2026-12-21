@@ -14,7 +14,6 @@ import {
   users,
 } from './schema.js';
 import { BRAND_NAME } from '../config/brand.js';
-import { env } from '../config/env.js';
 import { DEFAULT_TEMPLATE_SEEDS } from '../modules/config/email-templates.defaults.js';
 
 const ALL_ENV_ROLES = [
@@ -744,10 +743,12 @@ async function seedAllEnv(): Promise<void> {
     await db.insert(featureFlags).values(f).onConflictDoNothing({ target: featureFlags.key });
   }
 
+  const mailFromDefault = process.env.MAIL_FROM_DEFAULT?.trim() || 'info@svarakshiya.com';
+
   const defaultPrefs = [
     {
       key: 'email_from_address',
-      value: env.MAIL_FROM_DEFAULT,
+      value: mailFromDefault,
       valueType: 'string' as const,
       description: 'Sender email address used for outbound transactional emails',
     },
@@ -771,7 +772,7 @@ async function seedAllEnv(): Promise<void> {
     },
     {
       key: 'support_contact_email',
-      value: env.MAIL_FROM_DEFAULT,
+      value: mailFromDefault,
       valueType: 'string' as const,
       description: 'Support email linked in email footers',
     },
