@@ -1,0 +1,83 @@
+name: Deploy VPS (Core API)
+
+on:
+  workflow_dispatch:
+    inputs:
+      target:
+        description: 'Target VPS environment'
+        required: true
+        default: 'staging'
+        type: choice
+        options:
+          - staging
+          - production
+
+jobs:
+  deploy:
+    name: Migrate, Build & Deploy Core (${{ inputs.target }})
+    runs-on: ubuntu-latest
+    environment: ${{ inputs.target == 'production' && 'Production' || 'Preview' }}
+
+    steps:
+      - name: Verify actor is Admin for Production
+        if: inputs.target == 'production'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if [ "${{ github.ref }}" != "refs/heads/main" ]; then
+            echo "Production deploy must run from main."
+            exit 1
+          fi
+          PERM=$(gh api "repos/${{ github.repository }}/collaborators/${{ github.actor }}/permission" --jq '.permission' 2>/dev/null || echo "none")
+          if [ "$PERM" != "admin" ]; then
+            echo "Production deploy requires Admin access."
+            exit 1
+          fi
+
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version-file: '.nvmrc'
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: latest
+
+      - name: Install, Check & Build
+        run: |
+          bun install --frozen-lockfile
+          bun run check
+          bun run build
+
+      - name: Run Drizzle Migrations
+        env:
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+        run: bunx drizzle-kit migrate
+
+      - name: Seed All-Env RBAC & Base Config
+        env:
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+          SEED_ADMIN_PASSWORD: ${{ secrets.SEED_ADMIN_PASSWORD }}
+          SEED_SUPPORT_PASSWORD: ${{ secrets.SEED_SUPPORT_PASSWORD }}
+        run: bun run db:seed:all-env
+
+      - name: Upload built artifact & reload PM2 on VPS
+        env:
+          VPS_HOST: ${{ secrets.VPS_HOST }}
+          VPS_USER: ${{ secrets.VPS_USER }}
+          VPS_SSH_KEY: ${{ secrets.VPS_SSH_KEY }}
+          TARGET_DIR: /var/www/svarakshiya/${{ inputs.target == 'production' && 'prod' || 'staging' }}/core
+          PM2_APP: svarakshiya-core-${{ inputs.target == 'production' && 'prod' || 'staging' }}
+        run: |
+          install -m 700 -d ~/.ssh
+          printf '%s\n' "$VPS_SSH_KEY" > ~/.ssh/id_vps
+          chmod 600 ~/.ssh/id_vps
+          ssh-keyscan -H "$VPS_HOST" >> ~/.ssh/known_hosts
+          ssh -i ~/.ssh/id_vps "${VPS_USER}@${VPS_HOST}" "mkdir -p ${TARGET_DIR}"
+          rsync -az --delete -e "ssh -i ~/.ssh/id_vps" dist/ "${VPS_USER}@${VPS_HOST}:${TARGET_DIR}/dist/"
+          rsync -az -e "ssh -i ~/.ssh/id_vps" package.json bun.lock "${VPS_USER}@${VPS_HOST}:${TARGET_DIR}/"
+          ssh -i ~/.ssh/id_vps "${VPS_USER}@${VPS_HOST}" "cd ${TARGET_DIR} && /usr/local/bin/bun install --production --frozen-lockfile && /usr/local/bin/pm2 startOrReload /var/www/svarakshiya/ecosystem.config.cjs --only ${PM2_APP} --update-env && /usr/local/bin/pm2 save"
