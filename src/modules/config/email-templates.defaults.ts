@@ -1,3 +1,5 @@
+import { BRAND_NAME, BRAND_NAME_UPPER } from '../../config/brand.js';
+
 export interface DefaultTemplateSeed {
   key: string;
   name: string;
@@ -13,11 +15,11 @@ export const DEFAULT_REGISTRATION_WELCOME_HTML = `<!DOCTYPE html>
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Welcome to Svarakshiya Institute of Fashion Technology</title>
+  <title>Welcome to ${BRAND_NAME}</title>
 </head>
 <body style="margin:0;padding:0;background-color:#FAF5F0;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;color:#3D2530;">
   <div style="display:none;max-height:0;overflow:hidden;font-size:1px;line-height:1px;color:#FAF5F0;">
-    Your Svarakshiya Institute of Fashion Technology account is ready.
+    Your ${BRAND_NAME} account is ready.
   </div>
   <table role="presentation" cellpadding="0" cellspacing="0" border="0" width="100%" style="background-color:#FAF5F0;">
     <tr>
@@ -26,7 +28,7 @@ export const DEFAULT_REGISTRATION_WELCOME_HTML = `<!DOCTYPE html>
           <tr>
             <td align="center" style="background:linear-gradient(135deg,#4E122B 0%,#7B1C42 100%);background-color:#4E122B;padding:32px 28px;border-bottom:3px solid #C98A1E;">
               <p style="margin:0 0 8px 0;font-size:11px;line-height:16px;font-weight:700;letter-spacing:1.6px;text-transform:uppercase;color:#F3C26B;">
-                SVARAKSHIYA INSTITUTE OF FASHION TECHNOLOGY
+                ${BRAND_NAME_UPPER}
               </p>
               <h1 style="margin:0;font-size:22px;line-height:30px;font-weight:700;color:#FFFFFF;">
                 Welcome to Svarakshiya &#10024;
@@ -39,7 +41,7 @@ export const DEFAULT_REGISTRATION_WELCOME_HTML = `<!DOCTYPE html>
                 Dear {{student_name}},
               </p>
               <p style="margin:0 0 22px 0;font-size:15px;line-height:24px;color:#3D2530;">
-                You have successfully registered with <strong style="color:#4E122B;">Svarakshiya Institute of Fashion Technology</strong>. Your account is now active and ready for courses, live workshops, and community discussions.
+                You have successfully registered with <strong style="color:#4E122B;">${BRAND_NAME}</strong>. Your account is now active and ready for courses, live workshops, and community discussions.
               </p>
 
               <table role="presentation" cellpadding="0" cellspacing="0" border="0" width="100%" style="background-color:#FAF5F0;border-left:4px solid #B8336A;border-radius:8px;margin-bottom:26px;">
@@ -75,7 +77,7 @@ export const DEFAULT_REGISTRATION_WELCOME_HTML = `<!DOCTYPE html>
               <p style="margin:0;padding-top:20px;border-top:1px solid #E5D5C0;font-size:14px;line-height:22px;color:#3D2530;">
                 Warm regards,<br />
                 <strong style="color:#4E122B;">Saranya &amp; Team</strong><br />
-                <span style="font-size:12px;color:#735663;">Svarakshiya Institute of Fashion Technology</span>
+                <span style="font-size:12px;color:#735663;">${BRAND_NAME}</span>
               </p>
             </td>
           </tr>
@@ -98,7 +100,7 @@ export const DEFAULT_PURCHASE_SUCCESS_HTML = `<!DOCTYPE html>
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Enrollment Confirmed — Svarakshiya Institute of Fashion Technology</title>
+  <title>Enrollment Confirmed — ${BRAND_NAME}</title>
 </head>
 <body style="margin:0;padding:0;background-color:#FAF5F0;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;color:#3D2530;">
   <div style="display:none;max-height:0;overflow:hidden;font-size:1px;line-height:1px;color:#FAF5F0;">
@@ -111,7 +113,7 @@ export const DEFAULT_PURCHASE_SUCCESS_HTML = `<!DOCTYPE html>
           <tr>
             <td align="center" style="background:linear-gradient(135deg,#4E122B 0%,#7B1C42 100%);background-color:#4E122B;padding:32px 28px;border-bottom:3px solid #C98A1E;">
               <p style="margin:0 0 8px 0;font-size:11px;line-height:16px;font-weight:700;letter-spacing:1.6px;text-transform:uppercase;color:#F3C26B;">
-                SVARAKSHIYA INSTITUTE OF FASHION TECHNOLOGY
+                ${BRAND_NAME_UPPER}
               </p>
               <h1 style="margin:0;font-size:22px;line-height:30px;font-weight:700;color:#FFFFFF;">
                 Enrollment Confirmed &#10024;
@@ -174,7 +176,7 @@ export const DEFAULT_PURCHASE_SUCCESS_HTML = `<!DOCTYPE html>
               <p style="margin:0;padding-top:20px;border-top:1px solid #E5D5C0;font-size:14px;line-height:22px;color:#3D2530;">
                 Warm regards,<br />
                 <strong style="color:#4E122B;">Saranya_thecouture</strong><br />
-                <span style="font-size:12px;color:#735663;">Svarakshiya Institute of Fashion Technology</span>
+                <span style="font-size:12px;color:#735663;">${BRAND_NAME}</span>
               </p>
             </td>
           </tr>
@@ -197,10 +199,9 @@ export const DEFAULT_TEMPLATE_SEEDS: DefaultTemplateSeed[] = [
     key: 'email_registration_welcome',
     name: 'Registration Welcome Email',
     channel: 'email',
-    subject: 'Welcome to Svarakshiya Institute of Fashion Technology!',
+    subject: `Welcome to ${BRAND_NAME}!`,
     bodyHtml: DEFAULT_REGISTRATION_WELCOME_HTML,
-    bodyText:
-      'Dear {{student_name}},\n\nYou have successfully registered with Svarakshiya Institute of Fashion Technology.\nEmail: {{email}}\nUsername: @{{username}}\n\nOpen Learning Portal: {{app_url}}\n\nNeed help? Contact {{support_email}}',
+    bodyText: `Dear {{student_name}},\n\nYou have successfully registered with ${BRAND_NAME}.\nEmail: {{email}}\nUsername: @{{username}}\n\nOpen Learning Portal: {{app_url}}\n\nNeed help? Contact {{support_email}}`,
     variables: ['student_name', 'email', 'username', 'app_url', 'support_email'],
   },
   {

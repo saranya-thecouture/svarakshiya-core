@@ -1,4 +1,5 @@
 import nodemailer, { type Transporter } from 'nodemailer';
+import { BRAND_NAME } from '../../config/brand.js';
 import { env } from '../../config/env.js';
 import { getActiveTemplateByKey, getPreferenceString } from '../config/config.service.js';
 import { DEFAULT_TEMPLATE_SEEDS } from '../config/email-templates.defaults.js';
@@ -59,10 +60,7 @@ export async function sendMail(
 ): Promise<{ delivered: boolean; mode: string }> {
   const fromAddress =
     input.from ?? (await getPreferenceString('email_from_address', env.MAIL_FROM_DEFAULT));
-  const fromName = await getPreferenceString(
-    'email_from_name',
-    'Svarakshiya Institute of Fashion Technology',
-  );
+  const fromName = await getPreferenceString('email_from_name', BRAND_NAME);
   const formattedFrom = fromAddress.includes('<') ? fromAddress : `${fromName} <${fromAddress}>`;
 
   const transporter = getSmtpTransporter();

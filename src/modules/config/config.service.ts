@@ -1,4 +1,5 @@
 import { and, eq, isNull } from 'drizzle-orm';
+import { BRAND_NAME } from '../../config/brand.js';
 import { env } from '../../config/env.js';
 import { db } from '../../db/index.js';
 import { appPreferences, featureFlags, templates } from '../../db/schema.js';
@@ -61,7 +62,7 @@ export async function getRuntimeConfig(): Promise<{
 
   const preferences: Record<string, TypedConfigValue> = {
     email_from_address: env.MAIL_FROM_DEFAULT,
-    email_from_name: 'Svarakshiya Institute of Fashion Technology',
+    email_from_name: BRAND_NAME,
     registration_email_template_key: 'email_registration_welcome',
     purchase_email_template_key: 'email_purchase_success',
     support_contact_email: env.MAIL_FROM_DEFAULT,

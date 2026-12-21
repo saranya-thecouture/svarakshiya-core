@@ -13,6 +13,7 @@ import {
   userRoles,
   users,
 } from './schema.js';
+import { BRAND_NAME } from '../config/brand.js';
 import { env } from '../config/env.js';
 import { DEFAULT_TEMPLATE_SEEDS } from '../modules/config/email-templates.defaults.js';
 
@@ -752,7 +753,7 @@ async function seedAllEnv(): Promise<void> {
     },
     {
       key: 'email_from_name',
-      value: 'Svarakshiya Institute of Fashion Technology',
+      value: BRAND_NAME,
       valueType: 'string' as const,
       description: 'Display name shown alongside the sender email address',
     },
