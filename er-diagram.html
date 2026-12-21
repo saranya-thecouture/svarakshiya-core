@@ -609,6 +609,53 @@
             },
           ],
         },
+        {
+          title: '5. Platform Config, Flags & Templates',
+          color: '#b45309',
+          tables: [
+            {
+              name: 'templates',
+              cols: [
+                ['id', 'bigint', ['pk']],
+                ['key', 'text', ['uk']],
+                ['name', 'text', []],
+                ['channel', 'text', []],
+                ['subject', 'text?', []],
+                ['body_html', 'text?', []],
+                ['body_text', 'text', []],
+                ['external_template_id', 'text?', []],
+                ['variables', 'jsonb', []],
+                ['is_active', 'boolean', []],
+              ],
+            },
+            {
+              name: 'feature_flags',
+              cols: [
+                ['id', 'bigint', ['pk']],
+                ['key', 'text', ['uk']],
+                ['value', 'text', []],
+                ['value_type', 'text', []],
+                ['description', 'text?', []],
+                ['updated_by', 'bigint?', ['fk']],
+                ['created_at', 'timestamptz', []],
+                ['updated_at', 'timestamptz', []],
+              ],
+            },
+            {
+              name: 'app_preferences',
+              cols: [
+                ['id', 'bigint', ['pk']],
+                ['key', 'text', ['uk']],
+                ['value', 'text', []],
+                ['value_type', 'text', []],
+                ['description', 'text?', []],
+                ['updated_by', 'bigint?', ['fk']],
+                ['created_at', 'timestamptz', []],
+                ['updated_at', 'timestamptz', []],
+              ],
+            },
+          ],
+        },
       ];
 
       const relations = [
@@ -651,6 +698,8 @@
         ['messages', 'conversations'],
         ['messages', 'users'],
         ['notifications', 'users'],
+        ['feature_flags', 'users'],
+        ['app_preferences', 'users'],
       ];
 
       const board = document.getElementById('board');

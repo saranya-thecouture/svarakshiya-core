@@ -26,6 +26,17 @@ const envSchema = z.object({
   BUNNY_STREAM_TOKEN_KEY: z.string().optional(),
   BUNNY_STREAM_CDN_HOSTNAME: z.string().optional(),
   GOOGLE_CLIENT_ID: z.string().optional(),
+  MAIL_PROVIDER: z.enum(['smtp', 'console']).default('console'),
+  SMTP_HOST: z.string().default('smtp.gmail.com'),
+  SMTP_PORT: z.coerce.number().int().positive().default(465),
+  SMTP_SECURE: z
+    .enum(['true', 'false'])
+    .default('true')
+    .transform((v) => v === 'true'),
+  SMTP_USER: z.string().optional(),
+  SMTP_PASS: z.string().optional(),
+  MAIL_FROM_DEFAULT: z.string().default('info@svarakshiya.com'),
+  APP_PUBLIC_URL: z.string().default('http://localhost:5173'),
 });
 
 const parsed = envSchema.safeParse(process.env);
