@@ -1,8 +1,12 @@
+import { GetObjectCommand } from '@aws-sdk/client-s3';
+import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
 import { and, asc, eq, inArray, isNull, or } from 'drizzle-orm';
 import type { FastifyInstance } from 'fastify';
 import type { ZodTypeProvider } from 'fastify-type-provider-zod';
 import { z } from 'zod';
+import { env } from '../../config/env.js';
 import { db } from '../../db/index.js';
+import { s3Client } from '../../lib/s3.js';
 import {
   attachments,
   courses,
@@ -23,6 +27,17 @@ import {
 } from '../../lib/video-stream.js';
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+async function resolveCustomArtUrl(raw: string | undefined): Promise<string | undefined> {
+  if (!raw) return undefined;
+  if (raw.startsWith('http://') || raw.startsWith('https://')) return raw;
+  const cmd = new GetObjectCommand({ Bucket: env.S3_BUCKET, Key: raw });
+  return getSignedUrl(
+    s3Client as unknown as Parameters<typeof getSignedUrl>[0],
+    cmd as unknown as Parameters<typeof getSignedUrl>[1],
+    { expiresIn: 3600 },
+  );
+}
 const AUTO_COMPLETE_COVERAGE_PERCENT = 100;
 
 async function isPreviousLessonIncomplete(
@@ -159,7 +174,8 @@ const courseItemSchema = z.object({
   program: z.string(),
   cta: z.string(),
   action: z.enum(['masterclass', 'bonus', 'continue', 'start', 'unlock']),
-  art: z.enum(['kurti', 'vault', 'blouse', 'sleeve', 'tape', 'boutique', 'collar']),
+  art: z.enum(['kurti', 'vault', 'blouse', 'sleeve', 'tape', 'boutique', 'collar', 'custom']),
+  customArtUrl: z.string().optional(),
   badge: z.string().optional(),
   isNew: z.boolean().optional(),
   price: z.string().optional(),
@@ -210,7 +226,8 @@ const courseDetailSchema = z.object({
   totalLessons: z.number().int(),
   completedLessons: z.number().int(),
   totalDurationSeconds: z.number().int(),
-  art: z.enum(['kurti', 'vault', 'blouse', 'sleeve', 'tape', 'boutique', 'collar']),
+  art: z.enum(['kurti', 'vault', 'blouse', 'sleeve', 'tape', 'boutique', 'collar', 'custom']),
+  customArtUrl: z.string().optional(),
   mentor: z.string().optional(),
   badge: z.string().optional(),
   modules: z.array(moduleDetailSchema),
@@ -298,46 +315,53 @@ export async function coursesRoutes(app: FastifyInstance): Promise<void> {
         enrollmentByCourse.set(e.courseId, e);
       }
 
-      const items = courseRows.map((c) => {
-        const meta = c.metadata;
-        const isLocked = c.minRoleRank > maxRank;
-        const enr = enrollmentByCourse.get(c.id);
-        let uiStatus: 'available' | 'in-progress' | 'completed' | 'expired' | 'locked' =
-          'available';
-        if (isLocked) uiStatus = 'locked';
-        else if (enr?.status === 'completed') uiStatus = 'completed';
-        else if (enr?.status === 'expired') uiStatus = 'expired';
-        else if (enr && enr.progressPercent > 0) uiStatus = 'in-progress';
+      const items = await Promise.all(
+        courseRows.map(async (c) => {
+          const meta = c.metadata;
+          const isLocked = c.minRoleRank > maxRank;
+          const enr = enrollmentByCourse.get(c.id);
+          let uiStatus: 'available' | 'in-progress' | 'completed' | 'expired' | 'locked' =
+            'available';
+          if (isLocked) uiStatus = 'locked';
+          else if (enr?.status === 'completed') uiStatus = 'completed';
+          else if (enr?.status === 'expired') uiStatus = 'expired';
+          else if (enr && enr.progressPercent > 0) uiStatus = 'in-progress';
 
-        return {
-          id: c.publicId,
-          slug: c.slug,
-          title: c.title,
-          minRoleRank: c.minRoleRank,
-          status: uiStatus,
-          progress: isLocked ? undefined : enr?.progressPercent,
-          structure: meta?.structure ?? '',
-          modules: modulesByCourse.get(c.id) ?? [],
-          duration: meta?.duration ?? '1 - 3 hours (Live Masterclass)',
-          program: meta?.program ?? 'Pattern Drafting Foundation Bundle [Demo]',
-          cta: isLocked
-            ? 'Unlock Course'
-            : uiStatus === 'in-progress'
-              ? 'Continue'
-              : (meta?.cta ?? 'Start Learning'),
-          action: isLocked
-            ? ('unlock' as const)
-            : uiStatus === 'in-progress'
-              ? ('continue' as const)
-              : (meta?.action ?? 'start'),
-          art: meta?.art ?? 'kurti',
-          badge: meta?.badge,
-          isNew: meta?.isNew,
-          price: meta?.price,
-          mentor: meta?.mentor,
-          update: meta?.update,
-        };
-      });
+          const art = meta?.art ?? 'kurti';
+          const customArtUrl =
+            art === 'custom' ? await resolveCustomArtUrl(meta?.customArtUrl) : undefined;
+
+          return {
+            id: c.publicId,
+            slug: c.slug,
+            title: c.title,
+            minRoleRank: c.minRoleRank,
+            status: uiStatus,
+            progress: isLocked ? undefined : enr?.progressPercent,
+            structure: meta?.structure ?? '',
+            modules: modulesByCourse.get(c.id) ?? [],
+            duration: meta?.duration ?? '1 - 3 hours (Live Masterclass)',
+            program: meta?.program ?? 'Pattern Drafting Foundation Bundle [Demo]',
+            cta: isLocked
+              ? 'Unlock Course'
+              : uiStatus === 'in-progress'
+                ? 'Continue'
+                : (meta?.cta ?? 'Start Learning'),
+            action: isLocked
+              ? ('unlock' as const)
+              : uiStatus === 'in-progress'
+                ? ('continue' as const)
+                : (meta?.action ?? 'start'),
+            art,
+            customArtUrl,
+            badge: meta?.badge,
+            isNew: meta?.isNew,
+            price: meta?.price,
+            mentor: meta?.mentor,
+            update: meta?.update,
+          };
+        }),
+      );
 
       return { courses: items, maxRank };
     },
@@ -526,6 +550,10 @@ export async function coursesRoutes(app: FastifyInstance): Promise<void> {
         completedLessons,
         totalDurationSeconds,
         art: courseRow.metadata?.art ?? 'kurti',
+        customArtUrl:
+          courseRow.metadata?.art === 'custom'
+            ? await resolveCustomArtUrl(courseRow.metadata.customArtUrl)
+            : undefined,
         mentor: courseRow.metadata?.mentor,
         badge: courseRow.metadata?.badge,
         modules: moduleRows.map((m) => {

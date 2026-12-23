@@ -195,7 +195,8 @@ export interface CourseMetadata {
   program: string;
   cta: string;
   action: 'masterclass' | 'bonus' | 'continue' | 'start' | 'unlock';
-  art: 'kurti' | 'vault' | 'blouse' | 'sleeve' | 'tape' | 'boutique' | 'collar';
+  art: 'kurti' | 'vault' | 'blouse' | 'sleeve' | 'tape' | 'boutique' | 'collar' | 'custom';
+  customArtUrl?: string;
   isNew?: boolean;
   price?: string;
   mentor?: string;
