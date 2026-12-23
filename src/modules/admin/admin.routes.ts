@@ -1,4 +1,4 @@
-import { PutObjectCommand } from '@aws-sdk/client-s3';
+import { GetObjectCommand, PutObjectCommand } from '@aws-sdk/client-s3';
 import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
 import { and, asc, desc, eq, gt, inArray, isNull, or } from 'drizzle-orm';
 import type { FastifyInstance } from 'fastify';
@@ -43,7 +43,10 @@ const courseMetadataSchema = z
     program: z.string().optional(),
     cta: z.string().optional(),
     action: z.enum(['start', 'continue', 'review', 'unlock']).optional(),
-    art: z.enum(['kurti', 'vault', 'blouse', 'sleeve', 'tape', 'boutique', 'collar']).optional(),
+    art: z
+      .enum(['kurti', 'vault', 'blouse', 'sleeve', 'tape', 'boutique', 'collar', 'custom'])
+      .optional(),
+    customArtUrl: z.string().optional(),
     badge: z.string().optional(),
     isNew: z.boolean().optional(),
     price: z.string().optional(),
@@ -252,17 +255,72 @@ export async function adminRoutes(app: FastifyInstance): Promise<void> {
       }
 
       return {
-        courses: courseRows.map((c) => ({
-          id: c.publicId,
-          slug: c.slug,
-          title: c.title,
-          description: c.description,
-          minRoleRank: c.minRoleRank,
-          status: c.status,
-          metadata: c.metadata ?? {},
-          resources: resourcesByCourse.get(c.id) ?? [],
-          modules: modulesByCourse.get(c.id) ?? [],
-        })),
+        courses: await Promise.all(
+          courseRows.map(async (c) => {
+            let customArtPreviewUrl: string | undefined;
+            if (c.metadata?.art === 'custom' && c.metadata.customArtUrl) {
+              const raw = c.metadata.customArtUrl;
+              if (raw.startsWith('http://') || raw.startsWith('https://')) {
+                customArtPreviewUrl = raw;
+              } else {
+                const cmd = new GetObjectCommand({ Bucket: env.S3_BUCKET, Key: raw });
+                customArtPreviewUrl = await getSignedUrl(
+                  s3Client as unknown as Parameters<typeof getSignedUrl>[0],
+                  cmd as unknown as Parameters<typeof getSignedUrl>[1],
+                  { expiresIn: 3600 },
+                );
+              }
+            }
+
+            return {
+              id: c.publicId,
+              slug: c.slug,
+              title: c.title,
+              description: c.description,
+              minRoleRank: c.minRoleRank,
+              status: c.status,
+              metadata: c.metadata ?? {},
+              customArtPreviewUrl,
+              resources: resourcesByCourse.get(c.id) ?? [],
+              modules: modulesByCourse.get(c.id) ?? [],
+            };
+          }),
+        ),
+      };
+    },
+  );
+
+  typed.post(
+    '/courses/cover-presign',
+    {
+      schema: {
+        tags: ['Admin'],
+        summary: 'Generate a presigned S3/MinIO PUT URL for uploading a custom course cover image',
+        security: [{ bearerAuth: [] }],
+        body: z.object({
+          fileName: z.string().min(1).max(200),
+          mimeType: z.string().regex(/^image\/[a-zA-Z0-9.+-]+$/, 'Only image files are supported'),
+        }),
+      },
+    },
+    async (request) => {
+      const safeName = request.body.fileName.replace(/[^a-zA-Z0-9._-]/g, '_');
+      const objectKey = `covers/courses/${Date.now()}-${safeName}`;
+      const command = new PutObjectCommand({
+        Bucket: env.S3_BUCKET,
+        Key: objectKey,
+        ContentType: request.body.mimeType,
+      });
+      const uploadUrl = await getSignedUrl(
+        s3Client as unknown as Parameters<typeof getSignedUrl>[0],
+        command as unknown as Parameters<typeof getSignedUrl>[1],
+        { expiresIn: 900 },
+      );
+
+      return {
+        uploadUrl,
+        objectKey,
+        bucket: env.S3_BUCKET,
       };
     },
   );

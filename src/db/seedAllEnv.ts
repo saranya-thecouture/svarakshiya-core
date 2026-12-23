@@ -267,6 +267,12 @@ const ALL_ENV_API_PERMISSIONS = [
   },
   {
     method: 'POST',
+    routePattern: '/api/v1/admin/courses/cover-presign',
+    isPublic: false,
+    permissionKey: 'admin:access',
+  },
+  {
+    method: 'POST',
     routePattern: '/api/v1/admin/courses',
     isPublic: false,
     permissionKey: 'admin:access',
