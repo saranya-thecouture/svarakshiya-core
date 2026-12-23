@@ -304,17 +304,24 @@ export async function loginOrRegisterWithGoogle(input: GoogleAuthBody) {
   }
 
   const [emailOwner] = await db
-    .select({ id: users.id, passwordHash: users.passwordHash })
+    .select({ id: users.id, publicId: users.publicId, isActive: users.isActive })
     .from(users)
     .where(and(eq(users.email, google.email), isNull(users.deletedAt)))
     .limit(1);
 
   if (emailOwner) {
-    throw new AppError(
-      409,
-      'OAUTH_LINK_REQUIRED',
-      'An account with this email already exists. Confirm your existing password to link Google.',
-    );
+    if (!emailOwner.isActive) {
+      throw new AppError(403, 'ACCOUNT_SUSPENDED', 'Your account has been suspended');
+    }
+    await db.transaction(async (tx) => {
+      await tx.insert(oauthAccounts).values({
+        userId: emailOwner.id,
+        provider: 'google',
+        providerAccountId: google.googleSub,
+      });
+      await tx.update(users).set({ lastLoginAt: new Date() }).where(eq(users.id, emailOwner.id));
+    });
+    return issueSessionTokens(emailOwner.id, emailOwner.publicId, input.deviceInfo);
   }
 
   const created = await db.transaction(async (tx) => {
