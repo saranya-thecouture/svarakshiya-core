@@ -64,7 +64,7 @@ async function verifyGoogleIdToken(idToken: string) {
   };
 }
 
-function generateUsernameCandidate(email: string): string {
+export function generateUsernameCandidate(email: string): string {
   const base = (email.split('@')[0] ?? 'user').replace(/[^a-zA-Z0-9_]/g, '_').toLowerCase();
   const suffix = crypto.randomBytes(3).toString('hex');
   return `${base.slice(0, 20)}_${suffix}`;
@@ -304,17 +304,75 @@ export async function loginOrRegisterWithGoogle(input: GoogleAuthBody) {
   }
 
   const [emailOwner] = await db
-    .select({ id: users.id, passwordHash: users.passwordHash })
+    .select({
+      id: users.id,
+      publicId: users.publicId,
+      passwordHash: users.passwordHash,
+      isActive: users.isActive,
+    })
     .from(users)
     .where(and(eq(users.email, google.email), isNull(users.deletedAt)))
     .limit(1);
 
   if (emailOwner) {
-    throw new AppError(
-      409,
-      'OAUTH_LINK_REQUIRED',
-      'An account with this email already exists. Confirm your existing password to link Google.',
-    );
+    if (!emailOwner.isActive) {
+      throw new AppError(403, 'ACCOUNT_SUSPENDED', 'Your account has been suspended');
+    }
+
+    if (emailOwner.passwordHash !== null) {
+      throw new AppError(
+        409,
+        'OAUTH_LINK_REQUIRED',
+        'An account with this email already exists. Confirm your existing password to link Google.',
+      );
+    }
+
+    // Pre-onboarded or passwordless user with verified Google email: auto-link & fill missing profile fields
+    await db.transaction(async (tx) => {
+      await tx.insert(oauthAccounts).values({
+        userId: emailOwner.id,
+        provider: 'google',
+        providerAccountId: google.googleSub,
+      });
+
+      const [existingProfile] = await tx
+        .select({
+          userId: userProfiles.userId,
+          firstName: userProfiles.firstName,
+          lastName: userProfiles.lastName,
+          avatarUrl: userProfiles.avatarUrl,
+        })
+        .from(userProfiles)
+        .where(eq(userProfiles.userId, emailOwner.id))
+        .limit(1);
+
+      if (!existingProfile) {
+        await tx.insert(userProfiles).values({
+          userId: emailOwner.id,
+          firstName: google.firstName,
+          lastName: google.lastName,
+          avatarUrl: google.avatarUrl,
+        });
+      } else {
+        await tx
+          .update(userProfiles)
+          .set({
+            firstName: existingProfile.firstName?.trim()
+              ? existingProfile.firstName
+              : google.firstName,
+            lastName: existingProfile.lastName?.trim() ? existingProfile.lastName : google.lastName,
+            avatarUrl: existingProfile.avatarUrl?.trim()
+              ? existingProfile.avatarUrl
+              : google.avatarUrl,
+            updatedAt: new Date(),
+          })
+          .where(eq(userProfiles.userId, emailOwner.id));
+      }
+
+      await tx.update(users).set({ lastLoginAt: new Date() }).where(eq(users.id, emailOwner.id));
+    });
+
+    return issueSessionTokens(emailOwner.id, emailOwner.publicId, input.deviceInfo);
   }
 
   const created = await db.transaction(async (tx) => {
