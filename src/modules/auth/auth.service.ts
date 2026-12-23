@@ -307,7 +307,6 @@ export async function loginOrRegisterWithGoogle(input: GoogleAuthBody) {
     .select({
       id: users.id,
       publicId: users.publicId,
-      passwordHash: users.passwordHash,
       isActive: users.isActive,
     })
     .from(users)
@@ -319,15 +318,7 @@ export async function loginOrRegisterWithGoogle(input: GoogleAuthBody) {
       throw new AppError(403, 'ACCOUNT_SUSPENDED', 'Your account has been suspended');
     }
 
-    if (emailOwner.passwordHash !== null) {
-      throw new AppError(
-        409,
-        'OAUTH_LINK_REQUIRED',
-        'An account with this email already exists. Confirm your existing password to link Google.',
-      );
-    }
-
-    // Pre-onboarded or passwordless user with verified Google email: auto-link & fill missing profile fields
+    // Verified Google email matches existing user: auto-link & fill missing profile fields
     await db.transaction(async (tx) => {
       await tx.insert(oauthAccounts).values({
         userId: emailOwner.id,
