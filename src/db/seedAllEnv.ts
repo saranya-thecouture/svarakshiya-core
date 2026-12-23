@@ -236,6 +236,12 @@ const ALL_ENV_API_PERMISSIONS = [
     permissionKey: 'admin:access',
   },
   {
+    method: 'POST',
+    routePattern: '/api/v1/admin/users',
+    isPublic: false,
+    permissionKey: 'admin:access',
+  },
+  {
     method: 'PATCH',
     routePattern: '/api/v1/admin/users/:userId/roles',
     isPublic: false,

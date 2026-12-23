@@ -6,6 +6,7 @@ import type { ZodTypeProvider } from 'fastify-type-provider-zod';
 import { z } from 'zod';
 import { env } from '../../config/env.js';
 import { db } from '../../db/index.js';
+import { generateUsernameCandidate } from '../auth/auth.service.js';
 import {
   attachments,
   channels,
@@ -1696,6 +1697,108 @@ export async function adminRoutes(app: FastifyInstance): Promise<void> {
           };
         }),
       };
+    },
+  );
+
+  typed.post(
+    '/users',
+    {
+      schema: {
+        tags: ['Admin'],
+        summary: 'Pre-onboard a user by email with assigned roles',
+        security: [{ bearerAuth: [] }],
+        body: z.object({
+          email: z
+            .string()
+            .trim()
+            .email()
+            .transform((v) => v.toLowerCase()),
+          firstName: z.string().trim().max(100).optional(),
+          lastName: z.string().trim().max(100).optional(),
+          roleSlugs: z.array(z.string().trim().min(1)).min(1, 'Select at least one role'),
+        }),
+      },
+    },
+    async (request, reply) => {
+      const { email, firstName, lastName, roleSlugs } = request.body;
+
+      const [existing] = await db
+        .select({ id: users.id })
+        .from(users)
+        .where(and(eq(users.email, email), isNull(users.deletedAt)))
+        .limit(1);
+
+      if (existing) {
+        throw new AppError(409, 'USER_EXISTS', 'A user with this email already exists');
+      }
+
+      const uniqueSlugs = Array.from(new Set(roleSlugs));
+      const matchedRoles = await db
+        .select({ id: roles.id, slug: roles.slug, name: roles.name, rank: roles.rank })
+        .from(roles)
+        .where(and(inArray(roles.slug, uniqueSlugs), isNull(roles.deletedAt)));
+
+      if (matchedRoles.length !== uniqueSlugs.length) {
+        throw new AppError(400, 'INVALID_ROLE', 'One or more selected roles do not exist');
+      }
+
+      const createdUser = await db.transaction(async (tx) => {
+        const [newUser] = await tx
+          .insert(users)
+          .values({
+            username: generateUsernameCandidate(email),
+            email,
+            passwordHash: null,
+            isActive: true,
+          })
+          .returning({
+            id: users.id,
+            publicId: users.publicId,
+            username: users.username,
+            email: users.email,
+            isActive: users.isActive,
+            createdAt: users.createdAt,
+          });
+
+        if (!newUser) {
+          throw new AppError(500, 'USER_CREATE_FAILED', 'Failed to create user');
+        }
+
+        await tx.insert(userProfiles).values({
+          userId: newUser.id,
+          firstName: firstName || '',
+          lastName: lastName || null,
+        });
+
+        await tx.insert(userRoles).values(
+          matchedRoles.map((r) => ({
+            userId: newUser.id,
+            roleId: r.id,
+          })),
+        );
+
+        return newUser;
+      });
+
+      const sortedRoles = [...matchedRoles]
+        .sort((a, b) => a.rank - b.rank)
+        .map(({ slug, name, rank }) => ({ slug, name, rank }));
+
+      return reply.code(201).send({
+        user: {
+          id: createdUser.publicId,
+          username: createdUser.username,
+          email: createdUser.email,
+          firstName: firstName || createdUser.username,
+          lastName: lastName || '',
+          headline: '',
+          isActive: createdUser.isActive,
+          lastLoginAt: null,
+          createdAt: createdUser.createdAt.toISOString(),
+          roles: sortedRoles,
+          maxRank: sortedRoles.reduce((max, r) => Math.max(max, r.rank), 0),
+        },
+      });
     },
   );
 
