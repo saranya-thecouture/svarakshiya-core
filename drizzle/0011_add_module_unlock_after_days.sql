@@ -1,0 +1,1 @@
+ALTER TABLE "modules" ADD COLUMN "unlock_after_days" integer DEFAULT 0 NOT NULL;

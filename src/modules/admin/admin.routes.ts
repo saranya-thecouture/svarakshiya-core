@@ -52,6 +52,7 @@ const courseMetadataSchema = z
     isNew: z.boolean().optional(),
     price: z.string().optional(),
     mentor: z.string().optional(),
+    accessDurationDays: z.number().int().min(0).max(3650).optional(),
   })
   .optional();
 
@@ -218,6 +219,7 @@ export async function adminRoutes(app: FastifyInstance): Promise<void> {
           title: string;
           description: string | null;
           position: number;
+          unlockAfterDays: number;
           lessons: {
             id: string;
             title: string;
@@ -240,6 +242,7 @@ export async function adminRoutes(app: FastifyInstance): Promise<void> {
           title: m.title,
           description: m.description,
           position: m.position,
+          unlockAfterDays: m.unlockAfterDays,
           lessons: modLessons.map((l) => ({
             id: l.publicId,
             title: l.title,
@@ -482,6 +485,7 @@ export async function adminRoutes(app: FastifyInstance): Promise<void> {
           title: z.string().min(1).max(200),
           description: z.string().nullable().optional(),
           position: z.number().int().min(0).optional(),
+          unlockAfterDays: z.number().int().min(0).max(3650).optional(),
         }),
       },
     },
@@ -511,6 +515,7 @@ export async function adminRoutes(app: FastifyInstance): Promise<void> {
           title: request.body.title.trim(),
           description: request.body.description ?? null,
           position: nextPos,
+          unlockAfterDays: request.body.unlockAfterDays ?? 0,
         })
         .returning();
 
@@ -520,6 +525,7 @@ export async function adminRoutes(app: FastifyInstance): Promise<void> {
           title: created!.title,
           description: created!.description,
           position: created!.position,
+          unlockAfterDays: created!.unlockAfterDays,
           lessons: [],
         },
       };
@@ -538,6 +544,7 @@ export async function adminRoutes(app: FastifyInstance): Promise<void> {
           title: z.string().min(1).max(200).optional(),
           description: z.string().nullable().optional(),
           position: z.number().int().min(0).optional(),
+          unlockAfterDays: z.number().int().min(0).max(3650).optional(),
         }),
       },
     },
@@ -561,6 +568,7 @@ export async function adminRoutes(app: FastifyInstance): Promise<void> {
               ? request.body.description
               : existing.description,
           position: request.body.position ?? existing.position,
+          unlockAfterDays: request.body.unlockAfterDays ?? existing.unlockAfterDays,
         })
         .where(eq(modules.id, existing.id))
         .returning();
@@ -571,6 +579,7 @@ export async function adminRoutes(app: FastifyInstance): Promise<void> {
           title: updated!.title,
           description: updated!.description,
           position: updated!.position,
+          unlockAfterDays: updated!.unlockAfterDays,
         },
       };
     },

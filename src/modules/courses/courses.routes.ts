@@ -1,6 +1,6 @@
 import { GetObjectCommand } from '@aws-sdk/client-s3';
 import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
-import { and, asc, eq, inArray, isNull, or } from 'drizzle-orm';
+import { and, asc, eq, gt, gte, inArray, isNull, or } from 'drizzle-orm';
 import type { FastifyInstance } from 'fastify';
 import type { ZodTypeProvider } from 'fastify-type-provider-zod';
 import { z } from 'zod';
@@ -14,6 +14,9 @@ import {
   lessonProgress,
   lessons,
   modules,
+  roles,
+  userRoles,
+  users,
 } from '../../db/schema.js';
 import { AppError } from '../../lib/errors.js';
 import { requireAuth } from '../../lib/rbac.js';
@@ -27,6 +30,96 @@ import {
 } from '../../lib/video-stream.js';
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+async function getCourseUnlockAnchorDate(userId: number, courseMinRoleRank: number): Promise<Date> {
+  const now = new Date();
+  const [roleRow] = await db
+    .select({ grantedAt: userRoles.createdAt })
+    .from(userRoles)
+    .innerJoin(roles, and(eq(userRoles.roleId, roles.id), isNull(roles.deletedAt)))
+    .where(
+      and(
+        eq(userRoles.userId, userId),
+        isNull(userRoles.deletedAt),
+        or(isNull(userRoles.expiresAt), gt(userRoles.expiresAt, now)),
+        gte(roles.rank, courseMinRoleRank),
+      ),
+    )
+    .orderBy(asc(userRoles.createdAt))
+    .limit(1);
+
+  if (roleRow) {
+    return roleRow.grantedAt;
+  }
+
+  const [userRow] = await db
+    .select({ createdAt: users.createdAt })
+    .from(users)
+    .where(and(eq(users.id, userId), isNull(users.deletedAt)))
+    .limit(1);
+
+  return userRow?.createdAt ?? now;
+}
+
+function getModuleUnlockState(
+  anchorDate: Date,
+  unlockAfterDays: number,
+  canBypass: boolean,
+): { isLocked: boolean; unlocksAt: string | null } {
+  if (unlockAfterDays <= 0) {
+    return { isLocked: false, unlocksAt: null };
+  }
+  const unlocksAtDate = new Date(anchorDate.getTime() + unlockAfterDays * 86_400_000);
+  return {
+    isLocked: !canBypass && Date.now() < unlocksAtDate.getTime(),
+    unlocksAt: unlocksAtDate.toISOString(),
+  };
+}
+
+function getCourseExpiryState(
+  anchorDate: Date,
+  accessDurationDays: number | undefined,
+  canBypass: boolean,
+): { accessDurationDays: number | null; expiresAt: string | null; isExpired: boolean } {
+  if (!accessDurationDays || accessDurationDays <= 0) {
+    return { accessDurationDays: null, expiresAt: null, isExpired: false };
+  }
+  const expiresAtDate = new Date(anchorDate.getTime() + accessDurationDays * 86_400_000);
+  return {
+    accessDurationDays,
+    expiresAt: expiresAtDate.toISOString(),
+    isExpired: !canBypass && Date.now() >= expiresAtDate.getTime(),
+  };
+}
+
+async function assertModuleUnlockedForUser(
+  moduleId: number,
+  courseMinRoleRank: number,
+  userId: number,
+  canBypass: boolean,
+  accessDurationDays?: number,
+): Promise<void> {
+  if (canBypass) return;
+  const anchorDate = await getCourseUnlockAnchorDate(userId, courseMinRoleRank);
+  const expiry = getCourseExpiryState(anchorDate, accessDurationDays, false);
+  if (expiry.isExpired) {
+    throw new AppError(403, 'COURSE_EXPIRED', 'Your access to this course has expired');
+  }
+  const [modRow] = await db
+    .select({ unlockAfterDays: modules.unlockAfterDays })
+    .from(modules)
+    .where(and(eq(modules.id, moduleId), isNull(modules.deletedAt)))
+    .limit(1);
+  if (!modRow || modRow.unlockAfterDays <= 0) return;
+  const state = getModuleUnlockState(anchorDate, modRow.unlockAfterDays, false);
+  if (state.isLocked && state.unlocksAt) {
+    const label = new Date(state.unlocksAt).toLocaleDateString('en-IN', {
+      dateStyle: 'medium',
+      timeZone: 'Asia/Kolkata',
+    });
+    throw new AppError(403, 'MODULE_LOCKED', `This module unlocks on ${label}`);
+  }
+}
 
 async function resolveCustomArtUrl(raw: string | undefined): Promise<string | undefined> {
   if (!raw) return undefined;
@@ -180,6 +273,8 @@ const courseItemSchema = z.object({
   isNew: z.boolean().optional(),
   price: z.string().optional(),
   mentor: z.string().optional(),
+  accessDurationDays: z.number().int().nullable().optional(),
+  expiresAt: z.string().nullable().optional(),
   update: z.object({ tag: z.string().optional(), text: z.string() }).optional(),
 });
 
@@ -212,6 +307,9 @@ const moduleDetailSchema = z.object({
   title: z.string(),
   description: z.string().nullable(),
   position: z.number().int(),
+  unlockAfterDays: z.number().int(),
+  isLocked: z.boolean(),
+  unlocksAt: z.string().nullable(),
   progressPercent: z.number().int(),
   lessons: z.array(lessonDetailSchema),
 });
@@ -230,6 +328,8 @@ const courseDetailSchema = z.object({
   customArtUrl: z.string().optional(),
   mentor: z.string().optional(),
   badge: z.string().optional(),
+  accessDurationDays: z.number().int().nullable().optional(),
+  expiresAt: z.string().nullable().optional(),
   modules: z.array(moduleDetailSchema),
   resources: z.array(resourceSchema),
 });
@@ -315,16 +415,24 @@ export async function coursesRoutes(app: FastifyInstance): Promise<void> {
         enrollmentByCourse.set(e.courseId, e);
       }
 
+      const canBypass = request.authUser.permissions.includes('admin:access');
       const items = await Promise.all(
         courseRows.map(async (c) => {
           const meta = c.metadata;
           const isLocked = c.minRoleRank > maxRank;
           const enr = enrollmentByCourse.get(c.id);
+          const anchorDate = !isLocked
+            ? await getCourseUnlockAnchorDate(userId, c.minRoleRank)
+            : null;
+          const expiry = anchorDate
+            ? getCourseExpiryState(anchorDate, meta?.accessDurationDays, canBypass)
+            : { accessDurationDays: null, expiresAt: null, isExpired: false };
+
           let uiStatus: 'available' | 'in-progress' | 'completed' | 'expired' | 'locked' =
             'available';
           if (isLocked) uiStatus = 'locked';
+          else if (expiry.isExpired || enr?.status === 'expired') uiStatus = 'expired';
           else if (enr?.status === 'completed') uiStatus = 'completed';
-          else if (enr?.status === 'expired') uiStatus = 'expired';
           else if (enr && enr.progressPercent > 0) uiStatus = 'in-progress';
 
           const art = meta?.art ?? 'kurti';
@@ -344,9 +452,11 @@ export async function coursesRoutes(app: FastifyInstance): Promise<void> {
             program: meta?.program ?? 'Pattern Drafting Foundation Bundle [Demo]',
             cta: isLocked
               ? 'Unlock Course'
-              : uiStatus === 'in-progress'
-                ? 'Continue'
-                : (meta?.cta ?? 'Start Learning'),
+              : uiStatus === 'expired'
+                ? 'Access Expired'
+                : uiStatus === 'in-progress'
+                  ? 'Continue'
+                  : (meta?.cta ?? 'Start Learning'),
             action: isLocked
               ? ('unlock' as const)
               : uiStatus === 'in-progress'
@@ -358,6 +468,8 @@ export async function coursesRoutes(app: FastifyInstance): Promise<void> {
             isNew: meta?.isNew,
             price: meta?.price,
             mentor: meta?.mentor,
+            accessDurationDays: expiry.accessDurationDays,
+            expiresAt: expiry.expiresAt,
             update: meta?.update,
           };
         }),
@@ -485,6 +597,23 @@ export async function coursesRoutes(app: FastifyInstance): Promise<void> {
       );
 
       const canBypassLock = request.authUser.permissions.includes('admin:access');
+      const anchorDate = await getCourseUnlockAnchorDate(userId, courseRow.minRoleRank);
+      const courseExpiry = getCourseExpiryState(
+        anchorDate,
+        courseRow.metadata?.accessDurationDays,
+        canBypassLock,
+      );
+      if (courseExpiry.isExpired) {
+        throw new AppError(403, 'COURSE_EXPIRED', 'Your access to this course has expired');
+      }
+      const moduleUnlockById = new Map<number, { isLocked: boolean; unlocksAt: string | null }>();
+      for (const m of moduleRows) {
+        moduleUnlockById.set(
+          m.id,
+          getModuleUnlockState(anchorDate, m.unlockAfterDays, canBypassLock),
+        );
+      }
+
       const lessonsByModule = new Map<number, z.infer<typeof lessonDetailSchema>[]>();
       const coverageItems: {
         durationSeconds: number;
@@ -499,7 +628,8 @@ export async function coursesRoutes(app: FastifyInstance): Promise<void> {
       for (const l of lessonRows) {
         const prog = progressByLesson.get(l.id);
         const isCompleted = prog?.isCompleted ?? false;
-        const isLocked = !canBypassLock && !prevLessonCompleted;
+        const modLocked = moduleUnlockById.get(l.moduleId)?.isLocked ?? false;
+        const isLocked = !canBypassLock && (modLocked || !prevLessonCompleted);
         prevLessonCompleted = isCompleted;
         const watchedSeconds = prog?.watchedSeconds ?? 0;
         const lastPositionSeconds = prog?.lastPositionSeconds ?? 0;
@@ -556,13 +686,19 @@ export async function coursesRoutes(app: FastifyInstance): Promise<void> {
             : undefined,
         mentor: courseRow.metadata?.mentor,
         badge: courseRow.metadata?.badge,
+        accessDurationDays: courseExpiry.accessDurationDays,
+        expiresAt: courseExpiry.expiresAt,
         modules: moduleRows.map((m) => {
           const modLessons = lessonsByModule.get(m.id) ?? [];
+          const unlockState = moduleUnlockById.get(m.id) ?? { isLocked: false, unlocksAt: null };
           return {
             id: m.publicId,
             title: m.title,
             description: m.description,
             position: m.position,
+            unlockAfterDays: m.unlockAfterDays,
+            isLocked: unlockState.isLocked,
+            unlocksAt: unlockState.unlocksAt,
             progressPercent: computeAggregateCoveragePercent(modLessons),
             lessons: modLessons,
           };
@@ -645,8 +781,16 @@ export async function coursesRoutes(app: FastifyInstance): Promise<void> {
         throw new AppError(404, 'NOT_FOUND', 'Lesson not found in this course');
       }
 
+      const canBypass = request.authUser.permissions.includes('admin:access');
+      await assertModuleUnlockedForUser(
+        lessonRow.lesson.moduleId,
+        courseRow.minRoleRank,
+        userId,
+        canBypass,
+        courseRow.metadata?.accessDurationDays,
+      );
       if (
-        !request.authUser.permissions.includes('admin:access') &&
+        !canBypass &&
         (await isPreviousLessonIncomplete(courseRow.id, lessonRow.lesson.id, userId))
       ) {
         throw new AppError(
@@ -871,6 +1015,7 @@ export async function coursesRoutes(app: FastifyInstance): Promise<void> {
         .select({
           id: lessons.id,
           publicId: lessons.publicId,
+          moduleId: lessons.moduleId,
           videoProviderId: lessons.videoProviderId,
           isFreePreview: lessons.isFreePreview,
         })
@@ -890,8 +1035,16 @@ export async function coursesRoutes(app: FastifyInstance): Promise<void> {
         throw new AppError(404, 'NOT_FOUND', 'Lesson not found');
       }
 
+      const canBypass = request.authUser.permissions.includes('admin:access');
+      await assertModuleUnlockedForUser(
+        lessonRow.moduleId,
+        courseRow.minRoleRank,
+        request.authUser.userId,
+        canBypass,
+        courseRow.metadata?.accessDurationDays,
+      );
       if (
-        !request.authUser.permissions.includes('admin:access') &&
+        !canBypass &&
         (await isPreviousLessonIncomplete(courseRow.id, lessonRow.id, request.authUser.userId))
       ) {
         throw new AppError(
@@ -956,7 +1109,7 @@ export async function coursesRoutes(app: FastifyInstance): Promise<void> {
         : eq(courses.slug, courseId);
 
       const [courseRow] = await db
-        .select({ id: courses.id })
+        .select({ id: courses.id, minRoleRank: courses.minRoleRank, metadata: courses.metadata })
         .from(courses)
         .where(and(whereKey, isNull(courses.deletedAt)))
         .limit(1);
@@ -966,7 +1119,12 @@ export async function coursesRoutes(app: FastifyInstance): Promise<void> {
       }
 
       const [lessonRow] = await db
-        .select({ id: lessons.id, publicId: lessons.publicId, title: lessons.title })
+        .select({
+          id: lessons.id,
+          publicId: lessons.publicId,
+          moduleId: lessons.moduleId,
+          title: lessons.title,
+        })
         .from(lessons)
         .innerJoin(modules, eq(lessons.moduleId, modules.id))
         .where(
@@ -983,8 +1141,16 @@ export async function coursesRoutes(app: FastifyInstance): Promise<void> {
         throw new AppError(404, 'NOT_FOUND', 'Lesson not found');
       }
 
+      const canBypass = request.authUser.permissions.includes('admin:access');
+      await assertModuleUnlockedForUser(
+        lessonRow.moduleId,
+        courseRow.minRoleRank,
+        request.authUser.userId,
+        canBypass,
+        courseRow.metadata?.accessDurationDays,
+      );
       if (
-        !request.authUser.permissions.includes('admin:access') &&
+        !canBypass &&
         (await isPreviousLessonIncomplete(courseRow.id, lessonRow.id, request.authUser.userId))
       ) {
         throw new AppError(
@@ -1038,7 +1204,7 @@ export async function coursesRoutes(app: FastifyInstance): Promise<void> {
         : eq(courses.slug, courseId);
 
       const [courseRow] = await db
-        .select({ id: courses.id })
+        .select({ id: courses.id, minRoleRank: courses.minRoleRank, metadata: courses.metadata })
         .from(courses)
         .where(and(whereKey, isNull(courses.deletedAt)))
         .limit(1);
@@ -1048,7 +1214,7 @@ export async function coursesRoutes(app: FastifyInstance): Promise<void> {
       }
 
       const [lessonRow] = await db
-        .select({ id: lessons.id, publicId: lessons.publicId })
+        .select({ id: lessons.id, publicId: lessons.publicId, moduleId: lessons.moduleId })
         .from(lessons)
         .innerJoin(modules, eq(lessons.moduleId, modules.id))
         .where(
@@ -1065,8 +1231,16 @@ export async function coursesRoutes(app: FastifyInstance): Promise<void> {
         throw new AppError(404, 'NOT_FOUND', 'Lesson not found');
       }
 
+      const canBypass = request.authUser.permissions.includes('admin:access');
+      await assertModuleUnlockedForUser(
+        lessonRow.moduleId,
+        courseRow.minRoleRank,
+        request.authUser.userId,
+        canBypass,
+        courseRow.metadata?.accessDurationDays,
+      );
       if (
-        !request.authUser.permissions.includes('admin:access') &&
+        !canBypass &&
         (await isPreviousLessonIncomplete(courseRow.id, lessonRow.id, request.authUser.userId))
       ) {
         throw new AppError(
