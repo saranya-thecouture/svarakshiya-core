@@ -119,8 +119,7 @@ jobs:
                 fi
                 sleep 0.5
               done
-              printf 'upstream %s {\n    server 127.0.0.1:%s;\n}\n' '${UPSTREAM_NAME}' '${NEW_PORT}' > '${UPSTREAM_CONF}.tmp'
-              mv '${UPSTREAM_CONF}.tmp' '${UPSTREAM_CONF}'
+              printf 'upstream %s {\n    server 127.0.0.1:%s;\n}\n' '${UPSTREAM_NAME}' '${NEW_PORT}' > '${UPSTREAM_CONF}'
               sudo /usr/sbin/nginx -t && sudo /usr/sbin/nginx -s reload
               sleep 5
               /usr/local/bin/pm2 stop '${OLD_APP}' || true
