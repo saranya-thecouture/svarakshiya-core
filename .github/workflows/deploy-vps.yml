@@ -70,14 +70,67 @@ jobs:
           VPS_HOST: ${{ secrets.VPS_HOST }}
           VPS_USER: ${{ secrets.VPS_USER }}
           VPS_SSH_KEY: ${{ secrets.VPS_SSH_KEY }}
-          TARGET_DIR: /var/www/svarakshiya/${{ inputs.target == 'production' && 'prod' || 'staging' }}/core
-          PM2_APP: svarakshiya-core-${{ inputs.target == 'production' && 'prod' || 'staging' }}
+          ENV_NAME: ${{ inputs.target == 'production' && 'prod' || 'staging' }}
+          BLUE_PORT: ${{ inputs.target == 'production' && '4000' || '4001' }}
+          GREEN_PORT: ${{ inputs.target == 'production' && '4002' || '4003' }}
         run: |
           install -m 700 -d ~/.ssh
           printf '%s\n' "$VPS_SSH_KEY" > ~/.ssh/id_vps
           chmod 600 ~/.ssh/id_vps
           ssh-keyscan -H "$VPS_HOST" >> ~/.ssh/known_hosts
-          ssh -i ~/.ssh/id_vps "${VPS_USER}@${VPS_HOST}" "mkdir -p ${TARGET_DIR}"
-          rsync -az --delete -e "ssh -i ~/.ssh/id_vps" dist/ "${VPS_USER}@${VPS_HOST}:${TARGET_DIR}/dist/"
-          rsync -az -e "ssh -i ~/.ssh/id_vps" package.json bun.lock "${VPS_USER}@${VPS_HOST}:${TARGET_DIR}/"
-          ssh -i ~/.ssh/id_vps "${VPS_USER}@${VPS_HOST}" "cd ${TARGET_DIR} && /usr/local/bin/bun install --production --frozen-lockfile --ignore-scripts && /usr/local/bin/pm2 startOrReload /var/www/svarakshiya/ecosystem.config.cjs --only ${PM2_APP} --update-env && /usr/local/bin/pm2 save"
+
+          UPSTREAM_CONF="/etc/nginx/conf.d/svarakshiya-core-${ENV_NAME}-upstream.conf"
+          UPSTREAM_NAME="svarakshiya_core_${ENV_NAME}"
+
+          HAS_BG=$(ssh -i ~/.ssh/id_vps "${VPS_USER}@${VPS_HOST}" "if [ -f '${UPSTREAM_CONF}' ]; then echo yes; else echo no; fi")
+          if [ "$HAS_BG" = "yes" ]; then
+            ACTIVE_CONF=$(ssh -i ~/.ssh/id_vps "${VPS_USER}@${VPS_HOST}" "cat '${UPSTREAM_CONF}'")
+            if echo "$ACTIVE_CONF" | grep -q ":${BLUE_PORT}"; then
+              NEW_SLOT="green"
+              NEW_PORT="${GREEN_PORT}"
+              OLD_SLOT="blue"
+            else
+              NEW_SLOT="blue"
+              NEW_PORT="${BLUE_PORT}"
+              OLD_SLOT="green"
+            fi
+
+            TARGET_DIR="/var/www/svarakshiya/${ENV_NAME}/core-${NEW_SLOT}"
+            NEW_APP="svarakshiya-core-${ENV_NAME}-${NEW_SLOT}"
+            OLD_APP="svarakshiya-core-${ENV_NAME}-${OLD_SLOT}"
+
+            echo "Blue-Green deploy (${ENV_NAME}): deploying ${NEW_APP} on port ${NEW_PORT} (replacing ${OLD_APP})"
+            ssh -i ~/.ssh/id_vps "${VPS_USER}@${VPS_HOST}" "mkdir -p ${TARGET_DIR}"
+            rsync -az --delete -e "ssh -i ~/.ssh/id_vps" dist/ "${VPS_USER}@${VPS_HOST}:${TARGET_DIR}/dist/"
+            rsync -az -e "ssh -i ~/.ssh/id_vps" package.json bun.lock "${VPS_USER}@${VPS_HOST}:${TARGET_DIR}/"
+            ssh -i ~/.ssh/id_vps "${VPS_USER}@${VPS_HOST}" "
+              set -e
+              cd ${TARGET_DIR}
+              /usr/local/bin/bun install --production --frozen-lockfile --ignore-scripts
+              /usr/local/bin/pm2 startOrReload /var/www/svarakshiya/ecosystem.config.cjs --only ${NEW_APP} --update-env
+              for i in \$(seq 1 30); do
+                if curl -sf http://127.0.0.1:${NEW_PORT}/health >/dev/null; then
+                  break
+                fi
+                if [ \"\$i\" -eq 30 ]; then
+                  echo 'Health check failed on port ${NEW_PORT}; stopping ${NEW_APP}'
+                  /usr/local/bin/pm2 stop '${NEW_APP}' || true
+                  exit 1
+                fi
+                sleep 0.5
+              done
+              printf 'upstream %s {\n    server 127.0.0.1:%s;\n}\n' '${UPSTREAM_NAME}' '${NEW_PORT}' > '${UPSTREAM_CONF}.tmp'
+              mv '${UPSTREAM_CONF}.tmp' '${UPSTREAM_CONF}'
+              sudo /usr/sbin/nginx -t && sudo /usr/sbin/nginx -s reload
+              sleep 5
+              /usr/local/bin/pm2 stop '${OLD_APP}' || true
+              /usr/local/bin/pm2 save
+            "
+          else
+            TARGET_DIR="/var/www/svarakshiya/${ENV_NAME}/core"
+            PM2_APP="svarakshiya-core-${ENV_NAME}"
+            ssh -i ~/.ssh/id_vps "${VPS_USER}@${VPS_HOST}" "mkdir -p ${TARGET_DIR}"
+            rsync -az --delete -e "ssh -i ~/.ssh/id_vps" dist/ "${VPS_USER}@${VPS_HOST}:${TARGET_DIR}/dist/"
+            rsync -az -e "ssh -i ~/.ssh/id_vps" package.json bun.lock "${VPS_USER}@${VPS_HOST}:${TARGET_DIR}/"
+            ssh -i ~/.ssh/id_vps "${VPS_USER}@${VPS_HOST}" "cd ${TARGET_DIR} && /usr/local/bin/bun install --production --frozen-lockfile --ignore-scripts && /usr/local/bin/pm2 startOrReload /var/www/svarakshiya/ecosystem.config.cjs --only ${PM2_APP} --update-env && /usr/local/bin/pm2 save"
+          fi
