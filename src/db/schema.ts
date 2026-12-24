@@ -235,6 +235,7 @@ export const modules = pgTable(
     title: text('title').notNull(),
     description: text('description'),
     position: integer('position').default(0).notNull(),
+    unlockAfterDays: integer('unlock_after_days').default(0).notNull(),
     ...timestamps,
   },
   (table) => [index('modules_course_id_idx').on(table.courseId)],

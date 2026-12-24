@@ -14,6 +14,7 @@ import {
   lessonProgress,
   lessons,
   modules,
+  users,
 } from '../../db/schema.js';
 import { AppError } from '../../lib/errors.js';
 import { requireAuth } from '../../lib/rbac.js';
@@ -27,6 +28,50 @@ import {
 } from '../../lib/video-stream.js';
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+function getModuleUnlockState(
+  userCreatedAt: Date,
+  unlockAfterDays: number,
+  canBypass: boolean,
+): { isLocked: boolean; unlocksAt: string | null } {
+  if (unlockAfterDays <= 0) {
+    return { isLocked: false, unlocksAt: null };
+  }
+  const unlocksAtDate = new Date(userCreatedAt.getTime() + unlockAfterDays * 86_400_000);
+  return {
+    isLocked: !canBypass && Date.now() < unlocksAtDate.getTime(),
+    unlocksAt: unlocksAtDate.toISOString(),
+  };
+}
+
+async function assertModuleUnlockedForUser(
+  moduleId: number,
+  userId: number,
+  canBypass: boolean,
+): Promise<void> {
+  if (canBypass) return;
+  const [[modRow], [userRow]] = await Promise.all([
+    db
+      .select({ unlockAfterDays: modules.unlockAfterDays })
+      .from(modules)
+      .where(and(eq(modules.id, moduleId), isNull(modules.deletedAt)))
+      .limit(1),
+    db
+      .select({ createdAt: users.createdAt })
+      .from(users)
+      .where(and(eq(users.id, userId), isNull(users.deletedAt)))
+      .limit(1),
+  ]);
+  if (!modRow || !userRow || modRow.unlockAfterDays <= 0) return;
+  const state = getModuleUnlockState(userRow.createdAt, modRow.unlockAfterDays, false);
+  if (state.isLocked && state.unlocksAt) {
+    const label = new Date(state.unlocksAt).toLocaleDateString('en-IN', {
+      dateStyle: 'medium',
+      timeZone: 'Asia/Kolkata',
+    });
+    throw new AppError(403, 'MODULE_LOCKED', `This module unlocks on ${label}`);
+  }
+}
 
 async function resolveCustomArtUrl(raw: string | undefined): Promise<string | undefined> {
   if (!raw) return undefined;
@@ -212,6 +257,9 @@ const moduleDetailSchema = z.object({
   title: z.string(),
   description: z.string().nullable(),
   position: z.number().int(),
+  unlockAfterDays: z.number().int(),
+  isLocked: z.boolean(),
+  unlocksAt: z.string().nullable(),
   progressPercent: z.number().int(),
   lessons: z.array(lessonDetailSchema),
 });
@@ -485,6 +533,20 @@ export async function coursesRoutes(app: FastifyInstance): Promise<void> {
       );
 
       const canBypassLock = request.authUser.permissions.includes('admin:access');
+      const [userRow] = await db
+        .select({ createdAt: users.createdAt })
+        .from(users)
+        .where(and(eq(users.id, userId), isNull(users.deletedAt)))
+        .limit(1);
+      const userCreatedAt = userRow?.createdAt ?? new Date();
+      const moduleUnlockById = new Map<number, { isLocked: boolean; unlocksAt: string | null }>();
+      for (const m of moduleRows) {
+        moduleUnlockById.set(
+          m.id,
+          getModuleUnlockState(userCreatedAt, m.unlockAfterDays, canBypassLock),
+        );
+      }
+
       const lessonsByModule = new Map<number, z.infer<typeof lessonDetailSchema>[]>();
       const coverageItems: {
         durationSeconds: number;
@@ -499,7 +561,8 @@ export async function coursesRoutes(app: FastifyInstance): Promise<void> {
       for (const l of lessonRows) {
         const prog = progressByLesson.get(l.id);
         const isCompleted = prog?.isCompleted ?? false;
-        const isLocked = !canBypassLock && !prevLessonCompleted;
+        const modLocked = moduleUnlockById.get(l.moduleId)?.isLocked ?? false;
+        const isLocked = !canBypassLock && (modLocked || !prevLessonCompleted);
         prevLessonCompleted = isCompleted;
         const watchedSeconds = prog?.watchedSeconds ?? 0;
         const lastPositionSeconds = prog?.lastPositionSeconds ?? 0;
@@ -558,11 +621,15 @@ export async function coursesRoutes(app: FastifyInstance): Promise<void> {
         badge: courseRow.metadata?.badge,
         modules: moduleRows.map((m) => {
           const modLessons = lessonsByModule.get(m.id) ?? [];
+          const unlockState = moduleUnlockById.get(m.id) ?? { isLocked: false, unlocksAt: null };
           return {
             id: m.publicId,
             title: m.title,
             description: m.description,
             position: m.position,
+            unlockAfterDays: m.unlockAfterDays,
+            isLocked: unlockState.isLocked,
+            unlocksAt: unlockState.unlocksAt,
             progressPercent: computeAggregateCoveragePercent(modLessons),
             lessons: modLessons,
           };
@@ -645,8 +712,10 @@ export async function coursesRoutes(app: FastifyInstance): Promise<void> {
         throw new AppError(404, 'NOT_FOUND', 'Lesson not found in this course');
       }
 
+      const canBypass = request.authUser.permissions.includes('admin:access');
+      await assertModuleUnlockedForUser(lessonRow.lesson.moduleId, userId, canBypass);
       if (
-        !request.authUser.permissions.includes('admin:access') &&
+        !canBypass &&
         (await isPreviousLessonIncomplete(courseRow.id, lessonRow.lesson.id, userId))
       ) {
         throw new AppError(
@@ -871,6 +940,7 @@ export async function coursesRoutes(app: FastifyInstance): Promise<void> {
         .select({
           id: lessons.id,
           publicId: lessons.publicId,
+          moduleId: lessons.moduleId,
           videoProviderId: lessons.videoProviderId,
           isFreePreview: lessons.isFreePreview,
         })
@@ -890,8 +960,10 @@ export async function coursesRoutes(app: FastifyInstance): Promise<void> {
         throw new AppError(404, 'NOT_FOUND', 'Lesson not found');
       }
 
+      const canBypass = request.authUser.permissions.includes('admin:access');
+      await assertModuleUnlockedForUser(lessonRow.moduleId, request.authUser.userId, canBypass);
       if (
-        !request.authUser.permissions.includes('admin:access') &&
+        !canBypass &&
         (await isPreviousLessonIncomplete(courseRow.id, lessonRow.id, request.authUser.userId))
       ) {
         throw new AppError(
@@ -966,7 +1038,12 @@ export async function coursesRoutes(app: FastifyInstance): Promise<void> {
       }
 
       const [lessonRow] = await db
-        .select({ id: lessons.id, publicId: lessons.publicId, title: lessons.title })
+        .select({
+          id: lessons.id,
+          publicId: lessons.publicId,
+          moduleId: lessons.moduleId,
+          title: lessons.title,
+        })
         .from(lessons)
         .innerJoin(modules, eq(lessons.moduleId, modules.id))
         .where(
@@ -983,8 +1060,10 @@ export async function coursesRoutes(app: FastifyInstance): Promise<void> {
         throw new AppError(404, 'NOT_FOUND', 'Lesson not found');
       }
 
+      const canBypass = request.authUser.permissions.includes('admin:access');
+      await assertModuleUnlockedForUser(lessonRow.moduleId, request.authUser.userId, canBypass);
       if (
-        !request.authUser.permissions.includes('admin:access') &&
+        !canBypass &&
         (await isPreviousLessonIncomplete(courseRow.id, lessonRow.id, request.authUser.userId))
       ) {
         throw new AppError(
@@ -1048,7 +1127,7 @@ export async function coursesRoutes(app: FastifyInstance): Promise<void> {
       }
 
       const [lessonRow] = await db
-        .select({ id: lessons.id, publicId: lessons.publicId })
+        .select({ id: lessons.id, publicId: lessons.publicId, moduleId: lessons.moduleId })
         .from(lessons)
         .innerJoin(modules, eq(lessons.moduleId, modules.id))
         .where(
@@ -1065,8 +1144,10 @@ export async function coursesRoutes(app: FastifyInstance): Promise<void> {
         throw new AppError(404, 'NOT_FOUND', 'Lesson not found');
       }
 
+      const canBypass = request.authUser.permissions.includes('admin:access');
+      await assertModuleUnlockedForUser(lessonRow.moduleId, request.authUser.userId, canBypass);
       if (
-        !request.authUser.permissions.includes('admin:access') &&
+        !canBypass &&
         (await isPreviousLessonIncomplete(courseRow.id, lessonRow.id, request.authUser.userId))
       ) {
         throw new AppError(
