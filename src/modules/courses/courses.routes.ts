@@ -1,6 +1,6 @@
 import { GetObjectCommand } from '@aws-sdk/client-s3';
 import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
-import { and, asc, eq, inArray, isNull, or } from 'drizzle-orm';
+import { and, asc, eq, gt, gte, inArray, isNull, or } from 'drizzle-orm';
 import type { FastifyInstance } from 'fastify';
 import type { ZodTypeProvider } from 'fastify-type-provider-zod';
 import { z } from 'zod';
@@ -14,6 +14,8 @@ import {
   lessonProgress,
   lessons,
   modules,
+  roles,
+  userRoles,
   users,
 } from '../../db/schema.js';
 import { AppError } from '../../lib/errors.js';
@@ -29,15 +31,45 @@ import {
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
+async function getCourseUnlockAnchorDate(userId: number, courseMinRoleRank: number): Promise<Date> {
+  const now = new Date();
+  const [roleRow] = await db
+    .select({ grantedAt: userRoles.createdAt })
+    .from(userRoles)
+    .innerJoin(roles, and(eq(userRoles.roleId, roles.id), isNull(roles.deletedAt)))
+    .where(
+      and(
+        eq(userRoles.userId, userId),
+        isNull(userRoles.deletedAt),
+        or(isNull(userRoles.expiresAt), gt(userRoles.expiresAt, now)),
+        gte(roles.rank, courseMinRoleRank),
+      ),
+    )
+    .orderBy(asc(userRoles.createdAt))
+    .limit(1);
+
+  if (roleRow) {
+    return roleRow.grantedAt;
+  }
+
+  const [userRow] = await db
+    .select({ createdAt: users.createdAt })
+    .from(users)
+    .where(and(eq(users.id, userId), isNull(users.deletedAt)))
+    .limit(1);
+
+  return userRow?.createdAt ?? now;
+}
+
 function getModuleUnlockState(
-  userCreatedAt: Date,
+  anchorDate: Date,
   unlockAfterDays: number,
   canBypass: boolean,
 ): { isLocked: boolean; unlocksAt: string | null } {
   if (unlockAfterDays <= 0) {
     return { isLocked: false, unlocksAt: null };
   }
-  const unlocksAtDate = new Date(userCreatedAt.getTime() + unlockAfterDays * 86_400_000);
+  const unlocksAtDate = new Date(anchorDate.getTime() + unlockAfterDays * 86_400_000);
   return {
     isLocked: !canBypass && Date.now() < unlocksAtDate.getTime(),
     unlocksAt: unlocksAtDate.toISOString(),
@@ -46,24 +78,19 @@ function getModuleUnlockState(
 
 async function assertModuleUnlockedForUser(
   moduleId: number,
+  courseMinRoleRank: number,
   userId: number,
   canBypass: boolean,
 ): Promise<void> {
   if (canBypass) return;
-  const [[modRow], [userRow]] = await Promise.all([
-    db
-      .select({ unlockAfterDays: modules.unlockAfterDays })
-      .from(modules)
-      .where(and(eq(modules.id, moduleId), isNull(modules.deletedAt)))
-      .limit(1),
-    db
-      .select({ createdAt: users.createdAt })
-      .from(users)
-      .where(and(eq(users.id, userId), isNull(users.deletedAt)))
-      .limit(1),
-  ]);
-  if (!modRow || !userRow || modRow.unlockAfterDays <= 0) return;
-  const state = getModuleUnlockState(userRow.createdAt, modRow.unlockAfterDays, false);
+  const [modRow] = await db
+    .select({ unlockAfterDays: modules.unlockAfterDays })
+    .from(modules)
+    .where(and(eq(modules.id, moduleId), isNull(modules.deletedAt)))
+    .limit(1);
+  if (!modRow || modRow.unlockAfterDays <= 0) return;
+  const anchorDate = await getCourseUnlockAnchorDate(userId, courseMinRoleRank);
+  const state = getModuleUnlockState(anchorDate, modRow.unlockAfterDays, false);
   if (state.isLocked && state.unlocksAt) {
     const label = new Date(state.unlocksAt).toLocaleDateString('en-IN', {
       dateStyle: 'medium',
@@ -533,17 +560,12 @@ export async function coursesRoutes(app: FastifyInstance): Promise<void> {
       );
 
       const canBypassLock = request.authUser.permissions.includes('admin:access');
-      const [userRow] = await db
-        .select({ createdAt: users.createdAt })
-        .from(users)
-        .where(and(eq(users.id, userId), isNull(users.deletedAt)))
-        .limit(1);
-      const userCreatedAt = userRow?.createdAt ?? new Date();
+      const anchorDate = await getCourseUnlockAnchorDate(userId, courseRow.minRoleRank);
       const moduleUnlockById = new Map<number, { isLocked: boolean; unlocksAt: string | null }>();
       for (const m of moduleRows) {
         moduleUnlockById.set(
           m.id,
-          getModuleUnlockState(userCreatedAt, m.unlockAfterDays, canBypassLock),
+          getModuleUnlockState(anchorDate, m.unlockAfterDays, canBypassLock),
         );
       }
 
@@ -713,7 +735,12 @@ export async function coursesRoutes(app: FastifyInstance): Promise<void> {
       }
 
       const canBypass = request.authUser.permissions.includes('admin:access');
-      await assertModuleUnlockedForUser(lessonRow.lesson.moduleId, userId, canBypass);
+      await assertModuleUnlockedForUser(
+        lessonRow.lesson.moduleId,
+        courseRow.minRoleRank,
+        userId,
+        canBypass,
+      );
       if (
         !canBypass &&
         (await isPreviousLessonIncomplete(courseRow.id, lessonRow.lesson.id, userId))
@@ -961,7 +988,12 @@ export async function coursesRoutes(app: FastifyInstance): Promise<void> {
       }
 
       const canBypass = request.authUser.permissions.includes('admin:access');
-      await assertModuleUnlockedForUser(lessonRow.moduleId, request.authUser.userId, canBypass);
+      await assertModuleUnlockedForUser(
+        lessonRow.moduleId,
+        courseRow.minRoleRank,
+        request.authUser.userId,
+        canBypass,
+      );
       if (
         !canBypass &&
         (await isPreviousLessonIncomplete(courseRow.id, lessonRow.id, request.authUser.userId))
@@ -1028,7 +1060,7 @@ export async function coursesRoutes(app: FastifyInstance): Promise<void> {
         : eq(courses.slug, courseId);
 
       const [courseRow] = await db
-        .select({ id: courses.id })
+        .select({ id: courses.id, minRoleRank: courses.minRoleRank })
         .from(courses)
         .where(and(whereKey, isNull(courses.deletedAt)))
         .limit(1);
@@ -1061,7 +1093,12 @@ export async function coursesRoutes(app: FastifyInstance): Promise<void> {
       }
 
       const canBypass = request.authUser.permissions.includes('admin:access');
-      await assertModuleUnlockedForUser(lessonRow.moduleId, request.authUser.userId, canBypass);
+      await assertModuleUnlockedForUser(
+        lessonRow.moduleId,
+        courseRow.minRoleRank,
+        request.authUser.userId,
+        canBypass,
+      );
       if (
         !canBypass &&
         (await isPreviousLessonIncomplete(courseRow.id, lessonRow.id, request.authUser.userId))
@@ -1117,7 +1154,7 @@ export async function coursesRoutes(app: FastifyInstance): Promise<void> {
         : eq(courses.slug, courseId);
 
       const [courseRow] = await db
-        .select({ id: courses.id })
+        .select({ id: courses.id, minRoleRank: courses.minRoleRank })
         .from(courses)
         .where(and(whereKey, isNull(courses.deletedAt)))
         .limit(1);
@@ -1145,7 +1182,12 @@ export async function coursesRoutes(app: FastifyInstance): Promise<void> {
       }
 
       const canBypass = request.authUser.permissions.includes('admin:access');
-      await assertModuleUnlockedForUser(lessonRow.moduleId, request.authUser.userId, canBypass);
+      await assertModuleUnlockedForUser(
+        lessonRow.moduleId,
+        courseRow.minRoleRank,
+        request.authUser.userId,
+        canBypass,
+      );
       if (
         !canBypass &&
         (await isPreviousLessonIncomplete(courseRow.id, lessonRow.id, request.authUser.userId))
