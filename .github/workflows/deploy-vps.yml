@@ -113,7 +113,8 @@ jobs:
                   break
                 fi
                 if [ \"\$i\" -eq 30 ]; then
-                  echo 'Health check failed on port ${NEW_PORT}'
+                  echo 'Health check failed on port ${NEW_PORT}; stopping ${NEW_APP}'
+                  /usr/local/bin/pm2 stop '${NEW_APP}' || true
                   exit 1
                 fi
                 sleep 0.5
