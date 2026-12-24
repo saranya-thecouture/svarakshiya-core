@@ -52,6 +52,7 @@ const courseMetadataSchema = z
     isNew: z.boolean().optional(),
     price: z.string().optional(),
     mentor: z.string().optional(),
+    accessDurationDays: z.number().int().min(0).max(3650).optional(),
   })
   .optional();
 

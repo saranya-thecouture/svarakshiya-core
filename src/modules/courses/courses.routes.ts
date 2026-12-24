@@ -76,20 +76,41 @@ function getModuleUnlockState(
   };
 }
 
+function getCourseExpiryState(
+  anchorDate: Date,
+  accessDurationDays: number | undefined,
+  canBypass: boolean,
+): { accessDurationDays: number | null; expiresAt: string | null; isExpired: boolean } {
+  if (!accessDurationDays || accessDurationDays <= 0) {
+    return { accessDurationDays: null, expiresAt: null, isExpired: false };
+  }
+  const expiresAtDate = new Date(anchorDate.getTime() + accessDurationDays * 86_400_000);
+  return {
+    accessDurationDays,
+    expiresAt: expiresAtDate.toISOString(),
+    isExpired: !canBypass && Date.now() >= expiresAtDate.getTime(),
+  };
+}
+
 async function assertModuleUnlockedForUser(
   moduleId: number,
   courseMinRoleRank: number,
   userId: number,
   canBypass: boolean,
+  accessDurationDays?: number,
 ): Promise<void> {
   if (canBypass) return;
+  const anchorDate = await getCourseUnlockAnchorDate(userId, courseMinRoleRank);
+  const expiry = getCourseExpiryState(anchorDate, accessDurationDays, false);
+  if (expiry.isExpired) {
+    throw new AppError(403, 'COURSE_EXPIRED', 'Your access to this course has expired');
+  }
   const [modRow] = await db
     .select({ unlockAfterDays: modules.unlockAfterDays })
     .from(modules)
     .where(and(eq(modules.id, moduleId), isNull(modules.deletedAt)))
     .limit(1);
   if (!modRow || modRow.unlockAfterDays <= 0) return;
-  const anchorDate = await getCourseUnlockAnchorDate(userId, courseMinRoleRank);
   const state = getModuleUnlockState(anchorDate, modRow.unlockAfterDays, false);
   if (state.isLocked && state.unlocksAt) {
     const label = new Date(state.unlocksAt).toLocaleDateString('en-IN', {
@@ -252,6 +273,8 @@ const courseItemSchema = z.object({
   isNew: z.boolean().optional(),
   price: z.string().optional(),
   mentor: z.string().optional(),
+  accessDurationDays: z.number().int().nullable().optional(),
+  expiresAt: z.string().nullable().optional(),
   update: z.object({ tag: z.string().optional(), text: z.string() }).optional(),
 });
 
@@ -305,6 +328,8 @@ const courseDetailSchema = z.object({
   customArtUrl: z.string().optional(),
   mentor: z.string().optional(),
   badge: z.string().optional(),
+  accessDurationDays: z.number().int().nullable().optional(),
+  expiresAt: z.string().nullable().optional(),
   modules: z.array(moduleDetailSchema),
   resources: z.array(resourceSchema),
 });
@@ -390,16 +415,24 @@ export async function coursesRoutes(app: FastifyInstance): Promise<void> {
         enrollmentByCourse.set(e.courseId, e);
       }
 
+      const canBypass = request.authUser.permissions.includes('admin:access');
       const items = await Promise.all(
         courseRows.map(async (c) => {
           const meta = c.metadata;
           const isLocked = c.minRoleRank > maxRank;
           const enr = enrollmentByCourse.get(c.id);
+          const anchorDate = !isLocked
+            ? await getCourseUnlockAnchorDate(userId, c.minRoleRank)
+            : null;
+          const expiry = anchorDate
+            ? getCourseExpiryState(anchorDate, meta?.accessDurationDays, canBypass)
+            : { accessDurationDays: null, expiresAt: null, isExpired: false };
+
           let uiStatus: 'available' | 'in-progress' | 'completed' | 'expired' | 'locked' =
             'available';
           if (isLocked) uiStatus = 'locked';
+          else if (expiry.isExpired || enr?.status === 'expired') uiStatus = 'expired';
           else if (enr?.status === 'completed') uiStatus = 'completed';
-          else if (enr?.status === 'expired') uiStatus = 'expired';
           else if (enr && enr.progressPercent > 0) uiStatus = 'in-progress';
 
           const art = meta?.art ?? 'kurti';
@@ -419,9 +452,11 @@ export async function coursesRoutes(app: FastifyInstance): Promise<void> {
             program: meta?.program ?? 'Pattern Drafting Foundation Bundle [Demo]',
             cta: isLocked
               ? 'Unlock Course'
-              : uiStatus === 'in-progress'
-                ? 'Continue'
-                : (meta?.cta ?? 'Start Learning'),
+              : uiStatus === 'expired'
+                ? 'Access Expired'
+                : uiStatus === 'in-progress'
+                  ? 'Continue'
+                  : (meta?.cta ?? 'Start Learning'),
             action: isLocked
               ? ('unlock' as const)
               : uiStatus === 'in-progress'
@@ -433,6 +468,8 @@ export async function coursesRoutes(app: FastifyInstance): Promise<void> {
             isNew: meta?.isNew,
             price: meta?.price,
             mentor: meta?.mentor,
+            accessDurationDays: expiry.accessDurationDays,
+            expiresAt: expiry.expiresAt,
             update: meta?.update,
           };
         }),
@@ -561,6 +598,14 @@ export async function coursesRoutes(app: FastifyInstance): Promise<void> {
 
       const canBypassLock = request.authUser.permissions.includes('admin:access');
       const anchorDate = await getCourseUnlockAnchorDate(userId, courseRow.minRoleRank);
+      const courseExpiry = getCourseExpiryState(
+        anchorDate,
+        courseRow.metadata?.accessDurationDays,
+        canBypassLock,
+      );
+      if (courseExpiry.isExpired) {
+        throw new AppError(403, 'COURSE_EXPIRED', 'Your access to this course has expired');
+      }
       const moduleUnlockById = new Map<number, { isLocked: boolean; unlocksAt: string | null }>();
       for (const m of moduleRows) {
         moduleUnlockById.set(
@@ -641,6 +686,8 @@ export async function coursesRoutes(app: FastifyInstance): Promise<void> {
             : undefined,
         mentor: courseRow.metadata?.mentor,
         badge: courseRow.metadata?.badge,
+        accessDurationDays: courseExpiry.accessDurationDays,
+        expiresAt: courseExpiry.expiresAt,
         modules: moduleRows.map((m) => {
           const modLessons = lessonsByModule.get(m.id) ?? [];
           const unlockState = moduleUnlockById.get(m.id) ?? { isLocked: false, unlocksAt: null };
@@ -740,6 +787,7 @@ export async function coursesRoutes(app: FastifyInstance): Promise<void> {
         courseRow.minRoleRank,
         userId,
         canBypass,
+        courseRow.metadata?.accessDurationDays,
       );
       if (
         !canBypass &&
@@ -993,6 +1041,7 @@ export async function coursesRoutes(app: FastifyInstance): Promise<void> {
         courseRow.minRoleRank,
         request.authUser.userId,
         canBypass,
+        courseRow.metadata?.accessDurationDays,
       );
       if (
         !canBypass &&
@@ -1060,7 +1109,7 @@ export async function coursesRoutes(app: FastifyInstance): Promise<void> {
         : eq(courses.slug, courseId);
 
       const [courseRow] = await db
-        .select({ id: courses.id, minRoleRank: courses.minRoleRank })
+        .select({ id: courses.id, minRoleRank: courses.minRoleRank, metadata: courses.metadata })
         .from(courses)
         .where(and(whereKey, isNull(courses.deletedAt)))
         .limit(1);
@@ -1098,6 +1147,7 @@ export async function coursesRoutes(app: FastifyInstance): Promise<void> {
         courseRow.minRoleRank,
         request.authUser.userId,
         canBypass,
+        courseRow.metadata?.accessDurationDays,
       );
       if (
         !canBypass &&
@@ -1154,7 +1204,7 @@ export async function coursesRoutes(app: FastifyInstance): Promise<void> {
         : eq(courses.slug, courseId);
 
       const [courseRow] = await db
-        .select({ id: courses.id, minRoleRank: courses.minRoleRank })
+        .select({ id: courses.id, minRoleRank: courses.minRoleRank, metadata: courses.metadata })
         .from(courses)
         .where(and(whereKey, isNull(courses.deletedAt)))
         .limit(1);
@@ -1187,6 +1237,7 @@ export async function coursesRoutes(app: FastifyInstance): Promise<void> {
         courseRow.minRoleRank,
         request.authUser.userId,
         canBypass,
+        courseRow.metadata?.accessDurationDays,
       );
       if (
         !canBypass &&

@@ -200,6 +200,7 @@ export interface CourseMetadata {
   isNew?: boolean;
   price?: string;
   mentor?: string;
+  accessDurationDays?: number;
   update?: { tag?: string; text: string };
 }
 
