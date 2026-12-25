@@ -662,3 +662,30 @@ export const appPreferences = pgTable('app_preferences', {
     .$onUpdate(() => new Date())
     .notNull(),
 });
+
+export const workshopRegistrations = pgTable(
+  'workshop_registrations',
+  {
+    id: bigint('id', { mode: 'number' }).generatedAlwaysAsIdentity().primaryKey(),
+    publicId: uuid('public_id').defaultRandom().notNull().unique(),
+    program: text('program').notNull(),
+    programTitle: text('program_title').notNull(),
+    fullName: text('full_name').notNull(),
+    email: text('email').notNull(),
+    whatsapp: text('whatsapp').notNull(),
+    skillLevel: text('skill_level').notNull(),
+    amountInr: integer('amount_inr').notNull(),
+    razorpayOrderId: text('razorpay_order_id'),
+    razorpayPaymentId: text('razorpay_payment_id'),
+    status: text('status').default('pending').notNull(),
+    passId: text('pass_id'),
+    failureReason: text('failure_reason'),
+    paidAt: timestamp('paid_at', { withTimezone: true }),
+    ...timestamps,
+  },
+  (table) => [
+    index('workshop_registrations_email_idx').on(table.email),
+    index('workshop_registrations_order_idx').on(table.razorpayOrderId),
+    index('workshop_registrations_status_idx').on(table.status),
+  ],
+);

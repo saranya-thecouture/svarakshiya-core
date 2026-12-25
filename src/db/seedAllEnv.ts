@@ -273,6 +273,36 @@ const ALL_ENV_API_PERMISSIONS = [
   },
   {
     method: 'POST',
+    routePattern: '/api/v1/public/workshops/create-order',
+    isPublic: true,
+    permissionKey: null,
+  },
+  {
+    method: 'POST',
+    routePattern: '/api/v1/public/workshops/verify',
+    isPublic: true,
+    permissionKey: null,
+  },
+  {
+    method: 'POST',
+    routePattern: '/api/v1/public/workshops/mark-failed',
+    isPublic: true,
+    permissionKey: null,
+  },
+  {
+    method: 'POST',
+    routePattern: '/api/v1/public/workshops/webhook',
+    isPublic: true,
+    permissionKey: null,
+  },
+  {
+    method: 'GET',
+    routePattern: '/api/v1/admin/workshops/registrations',
+    isPublic: false,
+    permissionKey: 'admin:access',
+  },
+  {
+    method: 'POST',
     routePattern: '/api/v1/admin/courses/cover-presign',
     isPublic: false,
     permissionKey: 'admin:access',

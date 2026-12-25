@@ -37,6 +37,10 @@ const envSchema = z.object({
   SMTP_PASS: z.string().optional(),
   MAIL_FROM_DEFAULT: z.string().default('info@svarakshiya.com'),
   APP_PUBLIC_URL: z.string().default('http://localhost:5173'),
+  RAZORPAY_KEY_ID: z.string().optional(),
+  RAZORPAY_KEY_SECRET: z.string().optional(),
+  RAZORPAY_WEBHOOK_SECRET: z.string().optional(),
+  WORKSHOP_WHATSAPP_URL: z.string().optional(),
 });
 
 const parsed = envSchema.safeParse(process.env);

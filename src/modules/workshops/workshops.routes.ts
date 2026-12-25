@@ -1,0 +1,392 @@
+import crypto from 'node:crypto';
+import { and, desc, eq, isNull } from 'drizzle-orm';
+import type { FastifyInstance } from 'fastify';
+import type { ZodTypeProvider } from 'fastify-type-provider-zod';
+import { z } from 'zod';
+import { BRAND_NAME } from '../../config/brand.js';
+import { env } from '../../config/env.js';
+import { db } from '../../db/index.js';
+import { workshopRegistrations } from '../../db/schema.js';
+import { AppError } from '../../lib/errors.js';
+import { sendMail } from '../mail/mail.service.js';
+
+const WORKSHOP_CATALOG = {
+  '3-hour-kurti-masterclass': {
+    title: '3-Hour Live Kurti Pattern Making Masterclass',
+    amountInr: 199,
+  },
+  '2-day-blouse-masterclass': {
+    title: '2-Day Live Blouse Masterclass: Deep Neck – 3-Dart Choli Blouse',
+    amountInr: 1999,
+  },
+} as const;
+
+type ProgramSlug = keyof typeof WORKSHOP_CATALOG;
+
+function verifyHmacSha256(payload: string | Buffer, secret: string, signature: string): boolean {
+  const expected = crypto.createHmac('sha256', secret).update(payload).digest('hex');
+  const a = Buffer.from(expected, 'utf8');
+  const b = Buffer.from(signature, 'utf8');
+  return a.length === b.length && crypto.timingSafeEqual(a, b);
+}
+
+function buildPassId(registrationId: number): string {
+  return `SVK-${String(1000 + registrationId)}`;
+}
+
+async function markRegistrationPaid(
+  reg: typeof workshopRegistrations.$inferSelect,
+  razorpayPaymentId: string,
+) {
+  if (reg.status === 'paid' && reg.passId) {
+    return reg;
+  }
+
+  const passId = reg.passId ?? buildPassId(reg.id);
+  const paidAt = reg.paidAt ?? new Date();
+
+  const [updated] = await db
+    .update(workshopRegistrations)
+    .set({
+      status: 'paid',
+      razorpayPaymentId,
+      passId,
+      paidAt,
+      failureReason: null,
+    })
+    .where(eq(workshopRegistrations.id, reg.id))
+    .returning();
+
+  const waLine = env.WORKSHOP_WHATSAPP_URL
+    ? `\nJoin Official Student WhatsApp Community: ${env.WORKSHOP_WHATSAPP_URL}\n`
+    : '';
+  const waHtml = env.WORKSHOP_WHATSAPP_URL
+    ? `<p style="margin:16px 0;"><a href="${env.WORKSHOP_WHATSAPP_URL}" style="display:inline-block;background:#059669;color:#ffffff;padding:12px 20px;border-radius:8px;text-decoration:none;font-weight:700;">Join Official WhatsApp Community</a></p>`
+    : '';
+
+  void sendMail({
+    to: reg.email,
+    subject: `Enrollment Confirmed — ${reg.programTitle} (${passId})`,
+    text: `Hi ${reg.fullName},\n\nYour seat for ${reg.programTitle} is confirmed!\n\nPass ID: ${passId}\nAmount Paid: ₹${reg.amountInr}\nRazorpay Payment ID: ${razorpayPaymentId}\nWhatsApp: ${reg.whatsapp}${waLine}\nThe live session joining link will be shared prior to the session.\n\nWarm regards,\n${BRAND_NAME}`,
+    html: `<div style="font-family:sans-serif;max-width:560px;margin:0 auto;color:#292524;">
+      <h2 style="color:#4D112A;">Welcome to ${BRAND_NAME}!</h2>
+      <p>Hi <strong>${reg.fullName}</strong>, your seat for <strong>${reg.programTitle}</strong> is officially confirmed.</p>
+      <div style="background:#FAF7F2;border:1px solid #E7DFD5;border-radius:12px;padding:16px;margin:16px 0;">
+        <p style="margin:4px 0;"><strong>Pass ID:</strong> ${passId}</p>
+        <p style="margin:4px 0;"><strong>Amount Paid:</strong> ₹${reg.amountInr}</p>
+        <p style="margin:4px 0;"><strong>Razorpay Payment ID:</strong> ${razorpayPaymentId}</p>
+        <p style="margin:4px 0;"><strong>WhatsApp:</strong> ${reg.whatsapp}</p>
+      </div>
+      ${waHtml}
+      <p style="font-size:13px;color:#57534E;">The live Zoom joining link will be shared prior to the session.</p>
+    </div>`,
+  }).catch((err) => {
+    console.error('[workshops] failed to send confirmation email:', err);
+  });
+
+  return updated ?? { ...reg, status: 'paid', razorpayPaymentId, passId, paidAt };
+}
+
+export async function workshopsRoutes(app: FastifyInstance): Promise<void> {
+  const typed = app.withTypeProvider<ZodTypeProvider>();
+
+  typed.post(
+    '/create-order',
+    {
+      schema: {
+        tags: ['Workshops'],
+        summary: 'Create a public workshop registration lead and Razorpay order',
+        body: z.object({
+          program: z.enum(['3-hour-kurti-masterclass', '2-day-blouse-masterclass']),
+          fullName: z.string().trim().min(2).max(120),
+          email: z
+            .string()
+            .trim()
+            .email()
+            .transform((v) => v.toLowerCase()),
+          whatsapp: z.string().trim().min(6).max(24),
+          skillLevel: z.enum(['Beginner', 'Intermediate', 'Advanced']),
+        }),
+      },
+    },
+    async (request) => {
+      if (!env.RAZORPAY_KEY_ID || !env.RAZORPAY_KEY_SECRET) {
+        throw new AppError(
+          503,
+          'RAZORPAY_NOT_CONFIGURED',
+          'Razorpay is not configured on the server',
+        );
+      }
+
+      const { program, fullName, email, whatsapp, skillLevel } = request.body;
+      const catalog = WORKSHOP_CATALOG[program as ProgramSlug];
+      const amountInPaise = catalog.amountInr * 100;
+      const receipt = `ws_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`;
+
+      const authHeader = Buffer.from(`${env.RAZORPAY_KEY_ID}:${env.RAZORPAY_KEY_SECRET}`).toString(
+        'base64',
+      );
+      const rzpRes = await fetch('https://api.razorpay.com/v1/orders', {
+        method: 'POST',
+        headers: {
+          Authorization: `Basic ${authHeader}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          amount: amountInPaise,
+          currency: 'INR',
+          receipt,
+          notes: {
+            program,
+            programTitle: catalog.title,
+            fullName,
+            email,
+            whatsapp,
+            skillLevel,
+          },
+        }),
+      });
+
+      if (!rzpRes.ok) {
+        const errText = await rzpRes.text();
+        request.log.error({ status: rzpRes.status, errText }, 'Razorpay order creation failed');
+        throw new AppError(
+          502,
+          'RAZORPAY_ORDER_FAILED',
+          'Unable to initialize Razorpay payment order. Please try again.',
+        );
+      }
+
+      const rzpOrder = (await rzpRes.json()) as { id: string; amount: number; currency: string };
+
+      const [created] = await db
+        .insert(workshopRegistrations)
+        .values({
+          program,
+          programTitle: catalog.title,
+          fullName,
+          email,
+          whatsapp,
+          skillLevel,
+          amountInr: catalog.amountInr,
+          razorpayOrderId: rzpOrder.id,
+          status: 'pending',
+        })
+        .returning({ publicId: workshopRegistrations.publicId });
+
+      return {
+        registrationId: created!.publicId,
+        orderId: rzpOrder.id,
+        amountInPaise: rzpOrder.amount,
+        currency: rzpOrder.currency,
+        keyId: env.RAZORPAY_KEY_ID,
+        programTitle: catalog.title,
+      };
+    },
+  );
+
+  typed.post(
+    '/verify',
+    {
+      schema: {
+        tags: ['Workshops'],
+        summary: 'Verify Razorpay payment signature and confirm workshop registration',
+        body: z.object({
+          registrationId: z.string().uuid(),
+          razorpayOrderId: z.string().min(1),
+          razorpayPaymentId: z.string().min(1),
+          razorpaySignature: z.string().min(1),
+        }),
+      },
+    },
+    async (request) => {
+      if (!env.RAZORPAY_KEY_SECRET) {
+        throw new AppError(
+          503,
+          'RAZORPAY_NOT_CONFIGURED',
+          'Razorpay is not configured on the server',
+        );
+      }
+
+      const { registrationId, razorpayOrderId, razorpayPaymentId, razorpaySignature } =
+        request.body;
+
+      const [reg] = await db
+        .select()
+        .from(workshopRegistrations)
+        .where(
+          and(
+            eq(workshopRegistrations.publicId, registrationId),
+            isNull(workshopRegistrations.deletedAt),
+          ),
+        )
+        .limit(1);
+
+      if (!reg || reg.razorpayOrderId !== razorpayOrderId) {
+        throw new AppError(404, 'NOT_FOUND', 'Registration order not found');
+      }
+
+      const valid = verifyHmacSha256(
+        `${razorpayOrderId}|${razorpayPaymentId}`,
+        env.RAZORPAY_KEY_SECRET,
+        razorpaySignature,
+      );
+      if (!valid) {
+        await db
+          .update(workshopRegistrations)
+          .set({ status: 'failed', failureReason: 'Invalid payment signature' })
+          .where(eq(workshopRegistrations.id, reg.id));
+        throw new AppError(400, 'INVALID_SIGNATURE', 'Payment signature verification failed');
+      }
+
+      const updated = await markRegistrationPaid(reg, razorpayPaymentId);
+
+      return {
+        verified: true,
+        passId: updated.passId!,
+        programTitle: updated.programTitle,
+        email: updated.email,
+        whatsapp: updated.whatsapp,
+        whatsappGroupUrl: env.WORKSHOP_WHATSAPP_URL ?? null,
+      };
+    },
+  );
+
+  typed.post(
+    '/mark-failed',
+    {
+      schema: {
+        tags: ['Workshops'],
+        summary: 'Record failed or cancelled Razorpay checkout attempt',
+        body: z.object({
+          registrationId: z.string().uuid(),
+          reason: z.string().max(300).optional(),
+        }),
+      },
+    },
+    async (request) => {
+      const [reg] = await db
+        .select()
+        .from(workshopRegistrations)
+        .where(
+          and(
+            eq(workshopRegistrations.publicId, request.body.registrationId),
+            isNull(workshopRegistrations.deletedAt),
+          ),
+        )
+        .limit(1);
+
+      if (reg && reg.status !== 'paid') {
+        await db
+          .update(workshopRegistrations)
+          .set({
+            status: 'failed',
+            failureReason: request.body.reason ?? 'Payment cancelled or failed',
+          })
+          .where(eq(workshopRegistrations.id, reg.id));
+      }
+
+      return { ok: true };
+    },
+  );
+
+  // Scoped raw-body parser for Razorpay webhook signature verification
+  app.register(async (webhookScope) => {
+    webhookScope.addContentTypeParser(
+      'application/json',
+      { parseAs: 'buffer' },
+      (_req, body, done) => {
+        done(null, body);
+      },
+    );
+
+    webhookScope.post('/webhook', async (request, reply) => {
+      if (!env.RAZORPAY_WEBHOOK_SECRET) {
+        return reply.code(503).send({ error: 'Webhook secret not configured' });
+      }
+
+      const signatureHeader = request.headers['x-razorpay-signature'];
+      const signature = typeof signatureHeader === 'string' ? signatureHeader : '';
+      const rawBody = Buffer.isBuffer(request.body)
+        ? request.body
+        : Buffer.from(JSON.stringify(request.body ?? {}));
+
+      if (!signature || !verifyHmacSha256(rawBody, env.RAZORPAY_WEBHOOK_SECRET, signature)) {
+        return reply.code(400).send({ error: 'Invalid webhook signature' });
+      }
+
+      const payload = JSON.parse(rawBody.toString('utf8')) as {
+        event?: string;
+        payload?: {
+          payment?: { entity?: { id?: string; order_id?: string } };
+          order?: { entity?: { id?: string } };
+        };
+      };
+
+      if (payload.event === 'payment.captured' || payload.event === 'order.paid') {
+        const orderId =
+          payload.payload?.payment?.entity?.order_id ?? payload.payload?.order?.entity?.id;
+        const paymentId = payload.payload?.payment?.entity?.id ?? 'webhook';
+        if (orderId) {
+          const [reg] = await db
+            .select()
+            .from(workshopRegistrations)
+            .where(
+              and(
+                eq(workshopRegistrations.razorpayOrderId, orderId),
+                isNull(workshopRegistrations.deletedAt),
+              ),
+            )
+            .limit(1);
+          if (reg) {
+            await markRegistrationPaid(reg, paymentId);
+          }
+        }
+      }
+
+      return { received: true };
+    });
+  });
+}
+
+export async function adminWorkshopsRoutes(app: FastifyInstance): Promise<void> {
+  const typed = app.withTypeProvider<ZodTypeProvider>();
+
+  typed.get(
+    '/registrations',
+    {
+      schema: {
+        tags: ['Admin'],
+        summary: 'List workshop registrations and Razorpay payment statuses',
+        security: [{ bearerAuth: [] }],
+      },
+    },
+    async () => {
+      const rows = await db
+        .select()
+        .from(workshopRegistrations)
+        .where(isNull(workshopRegistrations.deletedAt))
+        .orderBy(desc(workshopRegistrations.createdAt));
+
+      return {
+        registrations: rows.map((r) => ({
+          id: r.publicId,
+          program: r.program,
+          programTitle: r.programTitle,
+          fullName: r.fullName,
+          email: r.email,
+          whatsapp: r.whatsapp,
+          skillLevel: r.skillLevel,
+          amountInr: r.amountInr,
+          razorpayOrderId: r.razorpayOrderId,
+          razorpayPaymentId: r.razorpayPaymentId,
+          status: r.status,
+          passId: r.passId,
+          failureReason: r.failureReason,
+          paidAt: r.paidAt?.toISOString() ?? null,
+          createdAt: r.createdAt.toISOString(),
+        })),
+      };
+    },
+  );
+}
