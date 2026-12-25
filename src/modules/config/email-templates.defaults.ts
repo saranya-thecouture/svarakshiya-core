@@ -194,6 +194,99 @@ export const DEFAULT_PURCHASE_SUCCESS_HTML = `<!DOCTYPE html>
 </body>
 </html>`;
 
+export const DEFAULT_WORKSHOP_CONFIRMED_HTML = `<!DOCTYPE html>
+<html lang="en" xmlns="http://www.w3.org/1999/xhtml">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Enrollment Confirmed — ${BRAND_NAME}</title>
+</head>
+<body style="margin:0;padding:0;background-color:#FAF5F0;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;color:#3D2530;">
+  <div style="display:none;max-height:0;overflow:hidden;font-size:1px;line-height:1px;color:#FAF5F0;">
+    Your seat for {{program_name}} ({{pass_id}}) is confirmed.
+  </div>
+  <table role="presentation" cellpadding="0" cellspacing="0" border="0" width="100%" style="background-color:#FAF5F0;">
+    <tr>
+      <td align="center" style="padding:36px 16px;">
+        <table role="presentation" cellpadding="0" cellspacing="0" border="0" width="600" style="width:600px;max-width:100%;background-color:#FFFFFF;border:1px solid #E5D5C0;border-radius:14px;overflow:hidden;border-collapse:separate;">
+          <tr>
+            <td align="center" style="background:linear-gradient(135deg,#4E122B 0%,#7B1C42 100%);background-color:#4E122B;padding:32px 28px;border-bottom:3px solid #C98A1E;">
+              <p style="margin:0 0 8px 0;font-size:11px;line-height:16px;font-weight:700;letter-spacing:1.6px;text-transform:uppercase;color:#F3C26B;">
+                ${BRAND_NAME_UPPER}
+              </p>
+              <h1 style="margin:0;font-size:22px;line-height:30px;font-weight:700;color:#FFFFFF;">
+                Enrollment Confirmed &#10024;
+              </h1>
+            </td>
+          </tr>
+          <tr>
+            <td style="padding:32px 28px;background-color:#FFFFFF;">
+              <p style="margin:0 0 14px 0;font-size:15px;line-height:24px;font-weight:600;color:#4E122B;">
+                Dear {{student_name}},
+              </p>
+              <p style="margin:0 0 22px 0;font-size:15px;line-height:24px;color:#3D2530;">
+                Your seat for <strong style="color:#4E122B;">{{program_name}}</strong> is officially confirmed. The live session joining link will be shared prior to the session.
+              </p>
+
+              <table role="presentation" cellpadding="0" cellspacing="0" border="0" width="100%" style="background-color:#FAF5F0;border-left:4px solid #B8336A;border-radius:8px;margin-bottom:26px;">
+                <tr>
+                  <td style="padding:20px 22px;">
+                    <p style="margin:0 0 12px 0;font-size:11px;font-weight:700;letter-spacing:1.2px;text-transform:uppercase;color:#966716;">
+                      ENROLLMENT DETAILS
+                    </p>
+                    <table role="presentation" cellpadding="0" cellspacing="0" border="0" width="100%">
+                      <tr>
+                        <td width="38%" style="padding:6px 10px 6px 0;font-size:14px;font-weight:600;color:#4E122B;border-bottom:1px solid #E5D5C0;">Pass ID</td>
+                        <td width="62%" style="padding:6px 0;font-size:14px;font-weight:700;color:#3D2530;border-bottom:1px solid #E5D5C0;">{{pass_id}}</td>
+                      </tr>
+                      <tr>
+                        <td width="38%" style="padding:8px 10px 8px 0;font-size:14px;font-weight:600;color:#4E122B;border-bottom:1px solid #E5D5C0;">Amount Paid</td>
+                        <td width="62%" style="padding:8px 0;font-size:14px;color:#3D2530;border-bottom:1px solid #E5D5C0;">{{amount_paid}}</td>
+                      </tr>
+                      <tr>
+                        <td width="38%" style="padding:8px 10px 8px 0;font-size:14px;font-weight:600;color:#4E122B;border-bottom:1px solid #E5D5C0;">Razorpay Payment ID</td>
+                        <td width="62%" style="padding:8px 0;font-size:13px;color:#3D2530;border-bottom:1px solid #E5D5C0;word-break:break-all;">{{payment_id}}</td>
+                      </tr>
+                      <tr>
+                        <td width="38%" style="padding:10px 10px 0 0;font-size:14px;font-weight:600;color:#4E122B;">WhatsApp</td>
+                        <td width="62%" style="padding:10px 0 0 0;font-size:14px;color:#3D2530;">{{whatsapp}}</td>
+                      </tr>
+                    </table>
+                  </td>
+                </tr>
+              </table>
+
+              <table role="presentation" cellpadding="0" cellspacing="0" border="0" style="margin:0 auto 24px auto;">
+                <tr>
+                  <td align="center" bgcolor="#B8336A" style="border-radius:8px;">
+                    <a href="{{cta_url}}" target="_blank" rel="noopener noreferrer" style="display:inline-block;padding:13px 30px;font-size:15px;font-weight:700;color:#FFFFFF;text-decoration:none;background-color:#B8336A;border-radius:8px;">
+                      {{cta_label}}
+                    </a>
+                  </td>
+                </tr>
+              </table>
+
+              <p style="margin:0;padding-top:20px;border-top:1px solid #E5D5C0;font-size:14px;line-height:22px;color:#3D2530;">
+                Warm regards,<br />
+                <strong style="color:#4E122B;">Saranya &amp; Team</strong><br />
+                <span style="font-size:12px;color:#735663;">${BRAND_NAME}</span>
+              </p>
+            </td>
+          </tr>
+        </table>
+        <table role="presentation" cellpadding="0" cellspacing="0" border="0" width="600" style="width:600px;max-width:100%;">
+          <tr>
+            <td align="center" style="padding:20px 16px 0 16px;font-size:12px;line-height:19px;color:#735663;">
+              Need help? Write to us at <a href="mailto:{{support_email}}" style="color:#4E122B;text-decoration:underline;">{{support_email}}</a>
+            </td>
+          </tr>
+        </table>
+      </td>
+    </tr>
+  </table>
+</body>
+</html>`;
+
 export const DEFAULT_TEMPLATE_SEEDS: DefaultTemplateSeed[] = [
   {
     key: 'email_registration_welcome',
@@ -218,6 +311,25 @@ export const DEFAULT_TEMPLATE_SEEDS: DefaultTemplateSeed[] = [
       'amount_paid',
       'included_items',
       'start_date',
+      'cta_url',
+      'cta_label',
+      'support_email',
+    ],
+  },
+  {
+    key: 'email_workshop_confirmed',
+    name: 'Live Workshop Registration Confirmation',
+    channel: 'email',
+    subject: 'Enrollment Confirmed — {{program_name}} ({{pass_id}})',
+    bodyHtml: DEFAULT_WORKSHOP_CONFIRMED_HTML,
+    bodyText: `Dear {{student_name}},\n\nYour seat for {{program_name}} is officially confirmed!\n\nPass ID: {{pass_id}}\nAmount Paid: {{amount_paid}}\nRazorpay Payment ID: {{payment_id}}\nWhatsApp: {{whatsapp}}\n\n{{cta_label}}: {{cta_url}}\n\nNeed help? Contact {{support_email}}`,
+    variables: [
+      'student_name',
+      'program_name',
+      'pass_id',
+      'amount_paid',
+      'payment_id',
+      'whatsapp',
       'cta_url',
       'cta_label',
       'support_email',

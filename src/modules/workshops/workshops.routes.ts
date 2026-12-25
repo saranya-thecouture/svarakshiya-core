@@ -3,13 +3,12 @@ import { and, desc, eq, isNotNull, isNull, lt, ne } from 'drizzle-orm';
 import type { FastifyBaseLogger, FastifyInstance } from 'fastify';
 import type { ZodTypeProvider } from 'fastify-type-provider-zod';
 import { z } from 'zod';
-import { BRAND_NAME } from '../../config/brand.js';
 import { env } from '../../config/env.js';
 import { db } from '../../db/index.js';
 import { workshopRegistrations } from '../../db/schema.js';
 import { AppError } from '../../lib/errors.js';
 import { getPreferenceString } from '../config/config.service.js';
-import { sendMail } from '../mail/mail.service.js';
+import { sendTemplatedEmail } from '../mail/mail.service.js';
 
 const WORKSHOP_CATALOG = {
   '3-hour-kurti-masterclass': {
@@ -81,29 +80,21 @@ async function markRegistrationPaid(
     return current ?? reg;
   }
 
-  const waLine = env.WORKSHOP_WHATSAPP_URL
-    ? `\nJoin Official Student WhatsApp Community: ${env.WORKSHOP_WHATSAPP_URL}\n`
-    : '';
-  const waHtml = env.WORKSHOP_WHATSAPP_URL
-    ? `<p style="margin:16px 0;"><a href="${env.WORKSHOP_WHATSAPP_URL}" style="display:inline-block;background:#059669;color:#ffffff;padding:12px 20px;border-radius:8px;text-decoration:none;font-weight:700;">Join Official WhatsApp Community</a></p>`
-    : '';
-
-  void sendMail({
+  void sendTemplatedEmail({
     to: reg.email,
-    subject: `Enrollment Confirmed — ${reg.programTitle} (${passId})`,
-    text: `Hi ${reg.fullName},\n\nYour seat for ${reg.programTitle} is confirmed!\n\nPass ID: ${passId}\nAmount Paid: ₹${reg.amountInr}\nRazorpay Payment ID: ${razorpayPaymentId}\nWhatsApp: ${reg.whatsapp}${waLine}\nThe live session joining link will be shared prior to the session.\n\nWarm regards,\n${BRAND_NAME}`,
-    html: `<div style="font-family:sans-serif;max-width:560px;margin:0 auto;color:#292524;">
-      <h2 style="color:#4D112A;">Welcome to ${BRAND_NAME}!</h2>
-      <p>Hi <strong>${reg.fullName}</strong>, your seat for <strong>${reg.programTitle}</strong> is officially confirmed.</p>
-      <div style="background:#FAF7F2;border:1px solid #E7DFD5;border-radius:12px;padding:16px;margin:16px 0;">
-        <p style="margin:4px 0;"><strong>Pass ID:</strong> ${passId}</p>
-        <p style="margin:4px 0;"><strong>Amount Paid:</strong> ₹${reg.amountInr}</p>
-        <p style="margin:4px 0;"><strong>Razorpay Payment ID:</strong> ${razorpayPaymentId}</p>
-        <p style="margin:4px 0;"><strong>WhatsApp:</strong> ${reg.whatsapp}</p>
-      </div>
-      ${waHtml}
-      <p style="font-size:13px;color:#57534E;">The live Zoom joining link will be shared prior to the session.</p>
-    </div>`,
+    templateKey: 'email_workshop_confirmed',
+    variables: {
+      student_name: reg.fullName,
+      program_name: reg.programTitle,
+      pass_id: passId,
+      amount_paid: `₹${reg.amountInr.toLocaleString('en-IN')}/-`,
+      payment_id: razorpayPaymentId,
+      whatsapp: reg.whatsapp,
+      cta_url: env.WORKSHOP_WHATSAPP_URL || env.APP_PUBLIC_URL,
+      cta_label: env.WORKSHOP_WHATSAPP_URL
+        ? 'Join Official WhatsApp Community'
+        : 'Open Learning Portal',
+    },
   }).catch((err) => {
     console.error('[workshops] failed to send confirmation email:', err);
   });
