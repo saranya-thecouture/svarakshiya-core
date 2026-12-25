@@ -314,6 +314,12 @@ const ALL_ENV_API_PERMISSIONS = [
     permissionKey: 'admin:access',
   },
   {
+    method: 'GET',
+    routePattern: '/api/v1/admin/workshops/audit-logs',
+    isPublic: false,
+    permissionKey: 'admin:access',
+  },
+  {
     method: 'POST',
     routePattern: '/api/v1/admin/courses/cover-presign',
     isPublic: false,

@@ -5,7 +5,7 @@ import type { ZodTypeProvider } from 'fastify-type-provider-zod';
 import { z } from 'zod';
 import { env } from '../../config/env.js';
 import { db } from '../../db/index.js';
-import { workshopRegistrations } from '../../db/schema.js';
+import { paymentAuditLog, workshopRegistrations } from '../../db/schema.js';
 import { AppError } from '../../lib/errors.js';
 import { getPreferenceString } from '../config/config.service.js';
 import { sendTemplatedEmail } from '../mail/mail.service.js';
@@ -46,6 +46,34 @@ function verifyHmacSha256(payload: string | Buffer, secret: string, signature: s
 
 function buildPassId(registrationId: number): string {
   return `SVK-${String(1000 + registrationId)}`;
+}
+
+async function recordPaymentAuditLog(entry: {
+  userId?: number | null;
+  registrationId?: number | null;
+  source?: string;
+  action: string;
+  razorpayOrderId?: string | null;
+  razorpayPaymentId?: string | null;
+  httpStatus?: number | null;
+  requestJson?: Record<string, unknown> | null;
+  responseJson?: Record<string, unknown> | null;
+}): Promise<void> {
+  try {
+    await db.insert(paymentAuditLog).values({
+      userId: entry.userId ?? null,
+      registrationId: entry.registrationId ?? null,
+      source: entry.source ?? 'razor_payment',
+      action: entry.action,
+      razorpayOrderId: entry.razorpayOrderId ?? null,
+      razorpayPaymentId: entry.razorpayPaymentId ?? null,
+      httpStatus: entry.httpStatus ?? null,
+      requestJson: entry.requestJson ?? null,
+      responseJson: entry.responseJson ?? null,
+    });
+  } catch (err) {
+    console.error('[payment_audit_log] failed to write audit log:', err);
+  }
 }
 
 async function markRegistrationPaid(
@@ -157,9 +185,26 @@ export async function reconcilePendingWorkshopRegistrations(): Promise<{
           `https://api.razorpay.com/v1/orders/${encodeURIComponent(reg.razorpayOrderId)}/payments`,
           { headers: { Authorization: `Basic ${authHeader}` } },
         );
+        const rawText = await res.text();
+        let data: { items?: RazorpayPaymentEntity[] } = {};
+        try {
+          data = JSON.parse(rawText) as { items?: RazorpayPaymentEntity[] };
+        } catch {
+          data = {};
+        }
+
+        await recordPaymentAuditLog({
+          registrationId: reg.id,
+          source: 'razor_payment',
+          action: 'reconcile',
+          razorpayOrderId: reg.razorpayOrderId,
+          httpStatus: res.status,
+          requestJson: { orderId: reg.razorpayOrderId },
+          responseJson: data as unknown as Record<string, unknown>,
+        });
+
         if (!res.ok) continue;
 
-        const data = (await res.json()) as { items?: RazorpayPaymentEntity[] };
         const items = data.items ?? [];
         const captured = items.find((p) => p.status === 'captured');
         if (captured) {
@@ -288,30 +333,49 @@ export async function workshopsRoutes(app: FastifyInstance): Promise<void> {
       const authHeader = Buffer.from(`${env.RAZORPAY_KEY_ID}:${env.RAZORPAY_KEY_SECRET}`).toString(
         'base64',
       );
+      const rzpOrderPayload = {
+        amount: amountInPaise,
+        currency: 'INR',
+        receipt,
+        notes: {
+          program,
+          programTitle: catalog.title,
+          fullName,
+          email,
+          whatsapp,
+          skillLevel,
+        },
+      };
+
       const rzpRes = await fetch('https://api.razorpay.com/v1/orders', {
         method: 'POST',
         headers: {
           Authorization: `Basic ${authHeader}`,
           'Content-Type': 'application/json',
         },
-        body: JSON.stringify({
-          amount: amountInPaise,
-          currency: 'INR',
-          receipt,
-          notes: {
-            program,
-            programTitle: catalog.title,
-            fullName,
-            email,
-            whatsapp,
-            skillLevel,
-          },
-        }),
+        body: JSON.stringify(rzpOrderPayload),
       });
 
+      const rzpRawText = await rzpRes.text();
+      let rzpParsed: Record<string, unknown> = {};
+      try {
+        rzpParsed = JSON.parse(rzpRawText) as Record<string, unknown>;
+      } catch {
+        rzpParsed = { raw: rzpRawText };
+      }
+
       if (!rzpRes.ok) {
-        const errText = await rzpRes.text();
-        request.log.error({ status: rzpRes.status, errText }, 'Razorpay order creation failed');
+        request.log.error(
+          { status: rzpRes.status, errText: rzpRawText },
+          'Razorpay order creation failed',
+        );
+        await recordPaymentAuditLog({
+          source: 'razor_payment',
+          action: 'create_order',
+          httpStatus: rzpRes.status,
+          requestJson: rzpOrderPayload,
+          responseJson: rzpParsed,
+        });
         throw new AppError(
           502,
           'RAZORPAY_ORDER_FAILED',
@@ -319,7 +383,7 @@ export async function workshopsRoutes(app: FastifyInstance): Promise<void> {
         );
       }
 
-      const rzpOrder = (await rzpRes.json()) as { id: string; amount: number; currency: string };
+      const rzpOrder = rzpParsed as { id: string; amount: number; currency: string };
 
       const [created] = await db
         .insert(workshopRegistrations)
@@ -334,7 +398,17 @@ export async function workshopsRoutes(app: FastifyInstance): Promise<void> {
           razorpayOrderId: rzpOrder.id,
           status: 'pending',
         })
-        .returning({ publicId: workshopRegistrations.publicId });
+        .returning({ id: workshopRegistrations.id, publicId: workshopRegistrations.publicId });
+
+      await recordPaymentAuditLog({
+        registrationId: created!.id,
+        source: 'razor_payment',
+        action: 'create_order',
+        razorpayOrderId: rzpOrder.id,
+        httpStatus: rzpRes.status,
+        requestJson: rzpOrderPayload,
+        responseJson: rzpParsed,
+      });
 
       return {
         registrationId: created!.publicId,
@@ -398,10 +472,31 @@ export async function workshopsRoutes(app: FastifyInstance): Promise<void> {
           .update(workshopRegistrations)
           .set({ status: 'failed', failureReason: 'Invalid payment signature' })
           .where(eq(workshopRegistrations.id, reg.id));
+        await recordPaymentAuditLog({
+          registrationId: reg.id,
+          source: 'razor_payment',
+          action: 'verify',
+          razorpayOrderId,
+          razorpayPaymentId,
+          httpStatus: 400,
+          requestJson: { registrationId, razorpayOrderId, razorpayPaymentId },
+          responseJson: { verified: false, error: 'INVALID_SIGNATURE' },
+        });
         throw new AppError(400, 'INVALID_SIGNATURE', 'Payment signature verification failed');
       }
 
       const updated = await markRegistrationPaid(reg, razorpayPaymentId);
+
+      await recordPaymentAuditLog({
+        registrationId: reg.id,
+        source: 'razor_payment',
+        action: 'verify',
+        razorpayOrderId,
+        razorpayPaymentId,
+        httpStatus: 200,
+        requestJson: { registrationId, razorpayOrderId, razorpayPaymentId },
+        responseJson: { verified: true, passId: updated.passId, status: updated.status },
+      });
 
       return {
         verified: true,
@@ -446,6 +541,18 @@ export async function workshopsRoutes(app: FastifyInstance): Promise<void> {
             failureReason: request.body.reason ?? 'Payment cancelled or failed',
           })
           .where(eq(workshopRegistrations.id, reg.id));
+        await recordPaymentAuditLog({
+          registrationId: reg.id,
+          source: 'razor_payment',
+          action: 'mark_failed',
+          razorpayOrderId: reg.razorpayOrderId,
+          httpStatus: 200,
+          requestJson: {
+            registrationId: request.body.registrationId,
+            reason: request.body.reason ?? null,
+          },
+          responseJson: { status: 'failed' },
+        });
       }
 
       return { ok: true };
@@ -489,6 +596,8 @@ export async function workshopsRoutes(app: FastifyInstance): Promise<void> {
         const orderId =
           payload.payload?.payment?.entity?.order_id ?? payload.payload?.order?.entity?.id;
         const paymentId = payload.payload?.payment?.entity?.id ?? 'webhook';
+        let regId: number | null = null;
+        let passId: string | null = null;
         if (orderId) {
           const [reg] = await db
             .select()
@@ -501,9 +610,29 @@ export async function workshopsRoutes(app: FastifyInstance): Promise<void> {
             )
             .limit(1);
           if (reg) {
-            await markRegistrationPaid(reg, paymentId);
+            regId = reg.id;
+            const updated = await markRegistrationPaid(reg, paymentId);
+            passId = updated.passId ?? null;
           }
         }
+        await recordPaymentAuditLog({
+          registrationId: regId,
+          source: 'razor_payment',
+          action: 'webhook',
+          razorpayOrderId: orderId ?? null,
+          razorpayPaymentId: paymentId,
+          httpStatus: 200,
+          requestJson: payload as unknown as Record<string, unknown>,
+          responseJson: { received: true, passId },
+        });
+      } else {
+        await recordPaymentAuditLog({
+          source: 'razor_payment',
+          action: 'webhook',
+          httpStatus: 200,
+          requestJson: payload as unknown as Record<string, unknown>,
+          responseJson: { received: true, ignoredEvent: payload.event ?? null },
+        });
       }
 
       return { received: true };
@@ -562,5 +691,39 @@ export async function adminWorkshopsRoutes(app: FastifyInstance): Promise<void> 
       },
     },
     async () => reconcilePendingWorkshopRegistrations(),
+  );
+
+  typed.get(
+    '/audit-logs',
+    {
+      schema: {
+        tags: ['Admin'],
+        summary: 'List recent Razorpay payment audit logs',
+        security: [{ bearerAuth: [] }],
+      },
+    },
+    async () => {
+      const rows = await db
+        .select()
+        .from(paymentAuditLog)
+        .orderBy(desc(paymentAuditLog.createdAt))
+        .limit(100);
+
+      return {
+        logs: rows.map((l) => ({
+          id: l.publicId,
+          userId: l.userId,
+          registrationId: l.registrationId,
+          source: l.source,
+          action: l.action,
+          razorpayOrderId: l.razorpayOrderId,
+          razorpayPaymentId: l.razorpayPaymentId,
+          httpStatus: l.httpStatus,
+          requestJson: l.requestJson,
+          responseJson: l.responseJson,
+          createdAt: l.createdAt.toISOString(),
+        })),
+      };
+    },
   );
 }

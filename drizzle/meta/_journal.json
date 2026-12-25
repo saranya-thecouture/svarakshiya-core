@@ -92,6 +92,13 @@
       "when": 1798224483418,
       "tag": "0012_add_workshop_registrations",
       "breakpoints": true
+    },
+    {
+      "idx": 13,
+      "version": "7",
+      "when": 1798235762976,
+      "tag": "0013_add_payment_audit_log",
+      "breakpoints": true
     }
   ]
 }

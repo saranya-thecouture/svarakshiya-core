@@ -689,3 +689,32 @@ export const workshopRegistrations = pgTable(
     index('workshop_registrations_status_idx').on(table.status),
   ],
 );
+
+export const paymentAuditLog = pgTable(
+  'payment_audit_log',
+  {
+    id: bigint('id', { mode: 'number' }).generatedAlwaysAsIdentity().primaryKey(),
+    publicId: uuid('public_id').defaultRandom().notNull().unique(),
+    userId: bigint('user_id', { mode: 'number' }).references(() => users.id, {
+      onDelete: 'set null',
+    }),
+    registrationId: bigint('registration_id', { mode: 'number' }).references(
+      () => workshopRegistrations.id,
+      { onDelete: 'set null' },
+    ),
+    source: text('source').default('razor_payment').notNull(),
+    action: text('action').notNull(),
+    razorpayOrderId: text('razorpay_order_id'),
+    razorpayPaymentId: text('razorpay_payment_id'),
+    httpStatus: integer('http_status'),
+    requestJson: jsonb('request_json').$type<Record<string, unknown> | null>(),
+    responseJson: jsonb('response_json').$type<Record<string, unknown> | null>(),
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [
+    index('payment_audit_log_source_action_idx').on(table.source, table.action),
+    index('payment_audit_log_order_idx').on(table.razorpayOrderId),
+    index('payment_audit_log_reg_idx').on(table.registrationId),
+    index('payment_audit_log_user_idx').on(table.userId),
+  ],
+);
