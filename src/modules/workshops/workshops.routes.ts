@@ -1,6 +1,6 @@
 import crypto from 'node:crypto';
-import { and, desc, eq, isNull } from 'drizzle-orm';
-import type { FastifyInstance } from 'fastify';
+import { and, desc, eq, isNotNull, isNull, lt, ne } from 'drizzle-orm';
+import type { FastifyBaseLogger, FastifyInstance } from 'fastify';
 import type { ZodTypeProvider } from 'fastify-type-provider-zod';
 import { z } from 'zod';
 import { BRAND_NAME } from '../../config/brand.js';
@@ -69,8 +69,17 @@ async function markRegistrationPaid(
       paidAt,
       failureReason: null,
     })
-    .where(eq(workshopRegistrations.id, reg.id))
+    .where(and(eq(workshopRegistrations.id, reg.id), ne(workshopRegistrations.status, 'paid')))
     .returning();
+
+  if (!updated) {
+    const [current] = await db
+      .select()
+      .from(workshopRegistrations)
+      .where(eq(workshopRegistrations.id, reg.id))
+      .limit(1);
+    return current ?? reg;
+  }
 
   const waLine = env.WORKSHOP_WHATSAPP_URL
     ? `\nJoin Official Student WhatsApp Community: ${env.WORKSHOP_WHATSAPP_URL}\n`
@@ -99,7 +108,132 @@ async function markRegistrationPaid(
     console.error('[workshops] failed to send confirmation email:', err);
   });
 
-  return updated ?? { ...reg, status: 'paid', razorpayPaymentId, passId, paidAt };
+  return updated;
+}
+
+const RECONCILE_MIN_AGE_MS = 5 * 60 * 1000;
+const RECONCILE_EXPIRE_AGE_MS = 30 * 60 * 1000;
+const RECONCILE_INTERVAL_MS = 10 * 60 * 1000;
+let reconcileInProgress = false;
+
+interface RazorpayPaymentEntity {
+  id: string;
+  status: string;
+  error_description?: string | null;
+}
+
+export async function reconcilePendingWorkshopRegistrations(): Promise<{
+  checked: number;
+  paid: number;
+  failed: number;
+  expired: number;
+}> {
+  if (!env.RAZORPAY_KEY_ID || !env.RAZORPAY_KEY_SECRET || reconcileInProgress) {
+    return { checked: 0, paid: 0, failed: 0, expired: 0 };
+  }
+
+  reconcileInProgress = true;
+  let checked = 0;
+  let paid = 0;
+  let failed = 0;
+  let expired = 0;
+
+  try {
+    const minAgeCutoff = new Date(Date.now() - RECONCILE_MIN_AGE_MS);
+    const pendingRows = await db
+      .select()
+      .from(workshopRegistrations)
+      .where(
+        and(
+          eq(workshopRegistrations.status, 'pending'),
+          isNotNull(workshopRegistrations.razorpayOrderId),
+          lt(workshopRegistrations.createdAt, minAgeCutoff),
+          isNull(workshopRegistrations.deletedAt),
+        ),
+      )
+      .limit(50);
+
+    const authHeader = Buffer.from(`${env.RAZORPAY_KEY_ID}:${env.RAZORPAY_KEY_SECRET}`).toString(
+      'base64',
+    );
+
+    for (const reg of pendingRows) {
+      if (!reg.razorpayOrderId) continue;
+      checked += 1;
+
+      try {
+        const res = await fetch(
+          `https://api.razorpay.com/v1/orders/${encodeURIComponent(reg.razorpayOrderId)}/payments`,
+          { headers: { Authorization: `Basic ${authHeader}` } },
+        );
+        if (!res.ok) continue;
+
+        const data = (await res.json()) as { items?: RazorpayPaymentEntity[] };
+        const items = data.items ?? [];
+        const captured = items.find((p) => p.status === 'captured');
+        if (captured) {
+          await markRegistrationPaid(reg, captured.id);
+          paid += 1;
+          continue;
+        }
+
+        if (items.some((p) => p.status === 'authorized')) {
+          continue;
+        }
+
+        if (Date.now() - reg.createdAt.getTime() >= RECONCILE_EXPIRE_AGE_MS) {
+          const failedPayment = items.find((p) => p.status === 'failed');
+          const nextStatus = failedPayment ? 'failed' : 'expired';
+          const reason =
+            failedPayment?.error_description ||
+            (failedPayment ? 'Payment failed' : 'Order expired without payment');
+
+          const [closed] = await db
+            .update(workshopRegistrations)
+            .set({ status: nextStatus, failureReason: reason })
+            .where(
+              and(
+                eq(workshopRegistrations.id, reg.id),
+                eq(workshopRegistrations.status, 'pending'),
+              ),
+            )
+            .returning({ id: workshopRegistrations.id });
+
+          if (closed) {
+            if (nextStatus === 'failed') failed += 1;
+            else expired += 1;
+          }
+        }
+      } catch {
+        // Skip transient network error for this row; next cycle will retry.
+      }
+    }
+  } finally {
+    reconcileInProgress = false;
+  }
+
+  return { checked, paid, failed, expired };
+}
+
+export function startWorkshopReconciliationJob(logger: FastifyBaseLogger): () => void {
+  if (!env.RAZORPAY_KEY_ID || !env.RAZORPAY_KEY_SECRET) {
+    return () => {};
+  }
+
+  const timer = setInterval(() => {
+    void reconcilePendingWorkshopRegistrations()
+      .then((summary) => {
+        if (summary.checked > 0) {
+          logger.info({ summary }, 'Workshop Razorpay reconciliation completed');
+        }
+      })
+      .catch((err) => {
+        logger.error({ err }, 'Workshop Razorpay reconciliation failed');
+      });
+  }, RECONCILE_INTERVAL_MS);
+  timer.unref();
+
+  return () => clearInterval(timer);
 }
 
 export async function workshopsRoutes(app: FastifyInstance): Promise<void> {
@@ -425,5 +559,17 @@ export async function adminWorkshopsRoutes(app: FastifyInstance): Promise<void> 
         })),
       };
     },
+  );
+
+  typed.post(
+    '/reconcile',
+    {
+      schema: {
+        tags: ['Admin'],
+        summary: 'Reconcile pending workshop orders with Razorpay API',
+        security: [{ bearerAuth: [] }],
+      },
+    },
+    async () => reconcilePendingWorkshopRegistrations(),
   );
 }
