@@ -8,20 +8,35 @@ import { env } from '../../config/env.js';
 import { db } from '../../db/index.js';
 import { workshopRegistrations } from '../../db/schema.js';
 import { AppError } from '../../lib/errors.js';
+import { getPreferenceString } from '../config/config.service.js';
 import { sendMail } from '../mail/mail.service.js';
 
 const WORKSHOP_CATALOG = {
   '3-hour-kurti-masterclass': {
     title: '3-Hour Live Kurti Pattern Making Masterclass',
-    amountInr: 199,
+    defaultAmountInr: 199,
+    preferenceKey: 'workshop_kurti_price_inr',
   },
   '2-day-blouse-masterclass': {
     title: '2-Day Live Blouse Masterclass: Deep Neck – 3-Dart Choli Blouse',
-    amountInr: 1999,
+    defaultAmountInr: 1999,
+    preferenceKey: 'workshop_blouse_price_inr',
   },
 } as const;
 
 type ProgramSlug = keyof typeof WORKSHOP_CATALOG;
+
+async function getWorkshopCatalogEntry(program: ProgramSlug) {
+  const entry = WORKSHOP_CATALOG[program];
+  const raw = await getPreferenceString(entry.preferenceKey, String(entry.defaultAmountInr));
+  const parsed = Math.floor(Number(raw));
+  const amountInr = Number.isFinite(parsed) && parsed >= 1 ? parsed : entry.defaultAmountInr;
+  return {
+    title: entry.title,
+    amountInr,
+    priceDisplay: `₹${amountInr.toLocaleString('en-IN')}/-`,
+  };
+}
 
 function verifyHmacSha256(payload: string | Buffer, secret: string, signature: string): boolean {
   const expected = crypto.createHmac('sha256', secret).update(payload).digest('hex');
@@ -90,6 +105,28 @@ async function markRegistrationPaid(
 export async function workshopsRoutes(app: FastifyInstance): Promise<void> {
   const typed = app.withTypeProvider<ZodTypeProvider>();
 
+  typed.get(
+    '/pricing',
+    {
+      schema: {
+        tags: ['Workshops'],
+        summary: 'Get live workshop pricing configured by Admin',
+      },
+    },
+    async () => {
+      const [kurti, blouse] = await Promise.all([
+        getWorkshopCatalogEntry('3-hour-kurti-masterclass'),
+        getWorkshopCatalogEntry('2-day-blouse-masterclass'),
+      ]);
+      return {
+        programs: {
+          '3-hour-kurti-masterclass': kurti,
+          '2-day-blouse-masterclass': blouse,
+        },
+      };
+    },
+  );
+
   typed.post(
     '/create-order',
     {
@@ -119,7 +156,7 @@ export async function workshopsRoutes(app: FastifyInstance): Promise<void> {
       }
 
       const { program, fullName, email, whatsapp, skillLevel } = request.body;
-      const catalog = WORKSHOP_CATALOG[program as ProgramSlug];
+      const catalog = await getWorkshopCatalogEntry(program as ProgramSlug);
       const amountInPaise = catalog.amountInr * 100;
       const receipt = `ws_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`;
 
