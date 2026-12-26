@@ -25,6 +25,7 @@
     "db:seed:preview:old": "tsx src/db/seedPreviewOld.ts",
     "db:backfill:access-model": "tsx src/db/backfillAccessModel.ts",
     "db:verify:access-parity": "tsx src/db/verifyAccessParity.ts",
+    "db:recompute:course-progress": "tsx src/db/recomputeCourseProgress.ts",
     "db:studio": "drizzle-kit studio",
     "typecheck": "tsc --noEmit",
     "lint": "eslint .",

@@ -1,7 +1,7 @@
 import { GetObjectCommand, PutObjectCommand } from '@aws-sdk/client-s3';
 import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
-import { and, asc, desc, eq, gt, inArray, isNull, or } from 'drizzle-orm';
-import type { FastifyInstance } from 'fastify';
+import { and, asc, countDistinct, desc, eq, gt, inArray, isNull, or } from 'drizzle-orm';
+import type { FastifyBaseLogger, FastifyInstance } from 'fastify';
 import type { ZodTypeProvider } from 'fastify-type-provider-zod';
 import { z } from 'zod';
 import { env } from '../../config/env.js';
@@ -11,6 +11,7 @@ import {
   attachments,
   channels,
   courses,
+  lessonProgress,
   lessons,
   modules,
   permissions,
@@ -24,9 +25,34 @@ import {
   type ChannelPolicyConfig,
   type CourseMetadata,
 } from '../../db/schema.js';
+import {
+  findCourseIdForLesson,
+  findCourseIdForModule,
+  recomputeCourseEnrollmentRollups,
+} from '../courses/courses.progress.js';
 import { AppError } from '../../lib/errors.js';
 import { requireAuth } from '../../lib/rbac.js';
 import { s3Client } from '../../lib/s3.js';
+
+/**
+ * Rebuild the cached progress figures for a course after its content changed.
+ *
+ * Deliberately non-fatal: the content edit itself has already succeeded, and
+ * enrollments.progress_percent is only a cache. Failing the admin request here
+ * would leave the caller unsure whether their edit landed. A miss is repaired
+ * by the next edit or by `bun run db:recompute:course-progress`.
+ */
+async function refreshCourseRollups(
+  log: FastifyBaseLogger,
+  courseId: number | null,
+): Promise<void> {
+  if (courseId === null) return;
+  try {
+    await recomputeCourseEnrollmentRollups(db, courseId);
+  } catch (error) {
+    log.error({ err: error, courseId }, 'Failed to recompute course progress rollups');
+  }
+}
 
 function slugify(value: string): string {
   const base = value
@@ -205,6 +231,28 @@ export async function adminRoutes(app: FastifyInstance): Promise<void> {
         }
       }
 
+      // How many learners have actually watched each lesson, so the admin UI can
+      // say what a delete would cost before sending the request. One grouped
+      // query for the whole page, not one per lesson.
+      const learnerCountRows =
+        lessonIds.length > 0
+          ? await db
+              .select({
+                lessonId: lessonProgress.lessonId,
+                learners: countDistinct(lessonProgress.userId),
+              })
+              .from(lessonProgress)
+              .where(
+                and(
+                  inArray(lessonProgress.lessonId, lessonIds),
+                  isNull(lessonProgress.deletedAt),
+                  or(gt(lessonProgress.watchedSeconds, 0), eq(lessonProgress.isCompleted, true)),
+                ),
+              )
+              .groupBy(lessonProgress.lessonId)
+          : [];
+      const learnersByLesson = new Map(learnerCountRows.map((r) => [r.lessonId, r.learners]));
+
       const lessonsByModule = new Map<number, typeof lessonRows>();
       for (const l of lessonRows) {
         const list = lessonsByModule.get(l.moduleId) ?? [];
@@ -229,6 +277,8 @@ export async function adminRoutes(app: FastifyInstance): Promise<void> {
             videoProviderId: string | null;
             isFreePreview: boolean;
             position: number;
+            /** Learners with watch time on this lesson. Deleting it stops counting their progress. */
+            learnerCount: number;
             resources: { id: string; title: string; fileName: string; mimeType: string }[];
           }[];
         }[]
@@ -252,6 +302,7 @@ export async function adminRoutes(app: FastifyInstance): Promise<void> {
             videoProviderId: l.videoProviderId,
             isFreePreview: l.isFreePreview,
             position: l.position,
+            learnerCount: learnersByLesson.get(l.id) ?? 0,
             resources: resourcesByLesson.get(l.id) ?? [],
           })),
         });
@@ -606,7 +657,11 @@ export async function adminRoutes(app: FastifyInstance): Promise<void> {
         throw new AppError(404, 'NOT_FOUND', 'Module not found');
       }
 
+      const courseId = await findCourseIdForModule(db, existing.id);
+
       await db.update(modules).set({ deletedAt: new Date() }).where(eq(modules.id, existing.id));
+
+      await refreshCourseRollups(request.log, courseId);
 
       return { ok: true };
     },
@@ -704,6 +759,8 @@ export async function adminRoutes(app: FastifyInstance): Promise<void> {
         })
         .returning();
 
+      await refreshCourseRollups(request.log, await findCourseIdForModule(db, moduleRow.id));
+
       return {
         lesson: {
           id: created!.publicId,
@@ -792,6 +849,13 @@ export async function adminRoutes(app: FastifyInstance): Promise<void> {
         .where(eq(lessons.id, existing.id))
         .returning();
 
+      const previousCourseId = await findCourseIdForModule(db, existing.moduleId);
+      const currentCourseId = await findCourseIdForModule(db, nextModuleId);
+      await refreshCourseRollups(request.log, currentCourseId);
+      if (previousCourseId !== null && previousCourseId !== currentCourseId) {
+        await refreshCourseRollups(request.log, previousCourseId);
+      }
+
       return {
         lesson: {
           id: updated!.publicId,
@@ -813,8 +877,14 @@ export async function adminRoutes(app: FastifyInstance): Promise<void> {
       schema: {
         tags: ['Admin'],
         summary: 'Soft-delete a lesson',
+        description:
+          'Refuses with 409 LESSON_HAS_PROGRESS when learners have already watched it, so the ' +
+          'caller can confirm. Pass force=true to delete anyway.',
         security: [{ bearerAuth: [] }],
         params: z.object({ lessonId: z.string().uuid() }),
+        querystring: z.object({
+          force: z.coerce.boolean().optional().default(false),
+        }),
       },
     },
     async (request) => {
@@ -828,7 +898,35 @@ export async function adminRoutes(app: FastifyInstance): Promise<void> {
         throw new AppError(404, 'NOT_FOUND', 'Lesson not found');
       }
 
+      if (!request.query.force) {
+        const [progressRow] = await db
+          .select({ learners: countDistinct(lessonProgress.userId) })
+          .from(lessonProgress)
+          .where(
+            and(
+              eq(lessonProgress.lessonId, existing.id),
+              isNull(lessonProgress.deletedAt),
+              or(gt(lessonProgress.watchedSeconds, 0), eq(lessonProgress.isCompleted, true)),
+            ),
+          );
+        const learnerCount = progressRow?.learners ?? 0;
+        if (learnerCount > 0) {
+          throw new AppError(
+            409,
+            'LESSON_HAS_PROGRESS',
+            `${learnerCount} learner${learnerCount === 1 ? '' : 's'} already watched this lesson. ` +
+              'Deleting it drops it from their progress; their watch history is kept but no ' +
+              'longer counted. Confirm to delete anyway.',
+            { learnerCount },
+          );
+        }
+      }
+
+      const courseId = await findCourseIdForLesson(db, existing.id);
+
       await db.update(lessons).set({ deletedAt: new Date() }).where(eq(lessons.id, existing.id));
+
+      await refreshCourseRollups(request.log, courseId);
 
       return { ok: true };
     },
