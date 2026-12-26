@@ -1,0 +1,83 @@
+# Run the access-model backfill or the parity check on a VPS database without a
+# deploy. See ACCESS_MODEL_PLAN.md.
+#
+# The default mode is verify-only, which writes nothing: a stray click cannot
+# change anything. Use it as a read-only audit of production before phase 3 ships
+# any code that reads the new tables.
+name: DB Access Model (Backfill & Verify)
+
+on:
+  workflow_dispatch:
+    inputs:
+      target:
+        description: 'Target VPS environment'
+        required: true
+        default: 'staging'
+        type: choice
+        options:
+          - staging
+          - production
+      mode:
+        description: 'verify-only writes nothing; backfill-and-verify classifies roles and fills the join tables'
+        required: true
+        default: 'verify-only'
+        type: choice
+        options:
+          - verify-only
+          - backfill-and-verify
+
+jobs:
+  access-model:
+    name: ${{ inputs.mode }} (${{ inputs.target }})
+    runs-on: ubuntu-latest
+    environment: ${{ inputs.target == 'production' && 'Production' || 'Preview' }}
+
+    steps:
+      - name: Verify actor is Admin for Production
+        if: inputs.target == 'production'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          PERM=$(gh api "repos/${{ github.repository }}/collaborators/${{ github.actor }}/permission" --jq '.permission' 2>/dev/null || echo "none")
+          if [ "$PERM" != "admin" ]; then
+            echo "Production requires Admin access."
+            exit 1
+          fi
+
+      - name: Enforce main branch for production writes
+        if: inputs.target == 'production' && inputs.mode == 'backfill-and-verify'
+        run: |
+          if [ "${{ github.ref }}" != "refs/heads/main" ]; then
+            echo "Writing to the production database must run from main."
+            exit 1
+          fi
+
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version-file: '.nvmrc'
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: latest
+
+      - name: Install dependencies
+        run: bun install --frozen-lockfile
+
+      # Idempotent and metadata only: writes no user_roles row, so nobody's access
+      # changes. Safe to re-run; a second run reports zero rows written.
+      - name: Backfill Access Model
+        if: inputs.mode == 'backfill-and-verify'
+        env:
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+        run: bun run db:backfill:access-model
+
+      # Read-only. Exits 1 if any user would gain or lose access under the new model.
+      - name: Verify Access Parity
+        env:
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+        run: bun run db:verify:access-parity
