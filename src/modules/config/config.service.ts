@@ -66,6 +66,8 @@ export async function getRuntimeConfig(): Promise<{
     registration_email_template_key: 'email_registration_welcome',
     purchase_email_template_key: 'email_purchase_success',
     support_contact_email: env.MAIL_FROM_DEFAULT,
+    workshop_kurti_price_inr: 199,
+    workshop_blouse_price_inr: 1999,
   };
   for (const row of prefRows) {
     preferences[row.key] = parseTypedValue(row.value, row.valueType);

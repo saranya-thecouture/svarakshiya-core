@@ -272,6 +272,54 @@ const ALL_ENV_API_PERMISSIONS = [
     permissionKey: 'admin:access',
   },
   {
+    method: 'GET',
+    routePattern: '/api/v1/public/workshops/pricing',
+    isPublic: true,
+    permissionKey: null,
+  },
+  {
+    method: 'POST',
+    routePattern: '/api/v1/public/workshops/create-order',
+    isPublic: true,
+    permissionKey: null,
+  },
+  {
+    method: 'POST',
+    routePattern: '/api/v1/public/workshops/verify',
+    isPublic: true,
+    permissionKey: null,
+  },
+  {
+    method: 'POST',
+    routePattern: '/api/v1/public/workshops/mark-failed',
+    isPublic: true,
+    permissionKey: null,
+  },
+  {
+    method: 'POST',
+    routePattern: '/api/v1/public/workshops/webhook',
+    isPublic: true,
+    permissionKey: null,
+  },
+  {
+    method: 'GET',
+    routePattern: '/api/v1/admin/workshops/registrations',
+    isPublic: false,
+    permissionKey: 'admin:access',
+  },
+  {
+    method: 'POST',
+    routePattern: '/api/v1/admin/workshops/reconcile',
+    isPublic: false,
+    permissionKey: 'admin:access',
+  },
+  {
+    method: 'GET',
+    routePattern: '/api/v1/admin/workshops/audit-logs',
+    isPublic: false,
+    permissionKey: 'admin:access',
+  },
+  {
     method: 'POST',
     routePattern: '/api/v1/admin/courses/cover-presign',
     isPublic: false,
@@ -769,6 +817,18 @@ async function seedAllEnv(): Promise<void> {
       value: BRAND_NAME,
       valueType: 'string' as const,
       description: 'Display name shown alongside the sender email address',
+    },
+    {
+      key: 'workshop_kurti_price_inr',
+      value: '199',
+      valueType: 'number' as const,
+      description: 'Public fee (INR) for the 3-Hour Live Kurti Pattern Making Masterclass',
+    },
+    {
+      key: 'workshop_blouse_price_inr',
+      value: '1999',
+      valueType: 'number' as const,
+      description: 'Public fee (INR) for the 2-Day Live Blouse Masterclass',
     },
     {
       key: 'registration_email_template_key',
