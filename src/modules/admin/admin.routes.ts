@@ -231,6 +231,28 @@ export async function adminRoutes(app: FastifyInstance): Promise<void> {
         }
       }
 
+      // How many learners have actually watched each lesson, so the admin UI can
+      // say what a delete would cost before sending the request. One grouped
+      // query for the whole page, not one per lesson.
+      const learnerCountRows =
+        lessonIds.length > 0
+          ? await db
+              .select({
+                lessonId: lessonProgress.lessonId,
+                learners: countDistinct(lessonProgress.userId),
+              })
+              .from(lessonProgress)
+              .where(
+                and(
+                  inArray(lessonProgress.lessonId, lessonIds),
+                  isNull(lessonProgress.deletedAt),
+                  or(gt(lessonProgress.watchedSeconds, 0), eq(lessonProgress.isCompleted, true)),
+                ),
+              )
+              .groupBy(lessonProgress.lessonId)
+          : [];
+      const learnersByLesson = new Map(learnerCountRows.map((r) => [r.lessonId, r.learners]));
+
       const lessonsByModule = new Map<number, typeof lessonRows>();
       for (const l of lessonRows) {
         const list = lessonsByModule.get(l.moduleId) ?? [];
@@ -255,6 +277,8 @@ export async function adminRoutes(app: FastifyInstance): Promise<void> {
             videoProviderId: string | null;
             isFreePreview: boolean;
             position: number;
+            /** Learners with watch time on this lesson. Deleting it stops counting their progress. */
+            learnerCount: number;
             resources: { id: string; title: string; fileName: string; mimeType: string }[];
           }[];
         }[]
@@ -278,6 +302,7 @@ export async function adminRoutes(app: FastifyInstance): Promise<void> {
             videoProviderId: l.videoProviderId,
             isFreePreview: l.isFreePreview,
             position: l.position,
+            learnerCount: learnersByLesson.get(l.id) ?? 0,
             resources: resourcesByLesson.get(l.id) ?? [],
           })),
         });
