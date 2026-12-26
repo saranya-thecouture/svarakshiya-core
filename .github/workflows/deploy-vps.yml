@@ -81,6 +81,15 @@ jobs:
           DATABASE_URL: ${{ secrets.DATABASE_URL }}
         run: bun run db:verify:access-parity
 
+      # enrollments.progress_percent is a cache of what lesson_progress says, and
+      # until the admin routes started refreshing it, editing a course left every
+      # enrolled learner's figure frozen against lessons that no longer exist.
+      # Idempotent, and it only writes rows whose value actually changed.
+      - name: Recompute Course Progress Rollups
+        env:
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+        run: bun run db:recompute:course-progress
+
       - name: Upload built artifact & reload PM2 on VPS
         env:
           VPS_HOST: ${{ secrets.VPS_HOST }}
