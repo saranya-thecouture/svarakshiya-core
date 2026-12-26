@@ -19,6 +19,10 @@ import {
   users,
 } from '../../db/schema.js';
 import { AppError } from '../../lib/errors.js';
+import {
+  computeAggregateCoveragePercent,
+  computeLessonCoveragePercent,
+} from './courses.progress.js';
 import { requireAuth } from '../../lib/rbac.js';
 import {
   getLessonPlayback,
@@ -216,42 +220,6 @@ function sumWatchedSeconds(ranges: [number, number][]): number {
     if (end > start) total += end - start;
   }
   return Math.round(total);
-}
-
-function computeLessonCoveragePercent(
-  watchedSeconds: number,
-  durationSeconds: number,
-  isCompleted: boolean,
-): number {
-  if (durationSeconds > 0) {
-    return Math.min(100, Math.round((watchedSeconds / durationSeconds) * 100));
-  }
-  return isCompleted ? 100 : 0;
-}
-
-function computeAggregateCoveragePercent(
-  items: { durationSeconds: number; watchedSeconds: number; isCompleted: boolean }[],
-): number {
-  if (items.length === 0) return 0;
-  let totalDuration = 0;
-  let totalWatched = 0;
-  for (const item of items) {
-    if (item.durationSeconds > 0) {
-      totalDuration += item.durationSeconds;
-      totalWatched += Math.min(item.durationSeconds, Math.max(0, item.watchedSeconds));
-    }
-  }
-  if (totalDuration > 0) {
-    return Math.min(100, Math.round((totalWatched / totalDuration) * 100));
-  }
-  const avg =
-    items.reduce(
-      (sum, item) =>
-        sum +
-        computeLessonCoveragePercent(item.watchedSeconds, item.durationSeconds, item.isCompleted),
-      0,
-    ) / items.length;
-  return Math.round(avg);
 }
 
 const courseItemSchema = z.object({
