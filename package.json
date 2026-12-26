@@ -23,6 +23,8 @@
     "db:seed": "tsx src/db/seed.ts",
     "db:seed:all-env": "tsx src/db/seedAllEnv.ts",
     "db:seed:preview:old": "tsx src/db/seedPreviewOld.ts",
+    "db:backfill:access-model": "tsx src/db/backfillAccessModel.ts",
+    "db:verify:access-parity": "tsx src/db/verifyAccessParity.ts",
     "db:studio": "drizzle-kit studio",
     "typecheck": "tsc --noEmit",
     "lint": "eslint .",
