@@ -66,6 +66,11 @@ export const userProfiles = pgTable('user_profiles', {
   state: text('state'),
   country: text('country'),
   socialLinks: jsonb('social_links').$type<Record<string, string>>(),
+  /**
+   * Denormalised display tier, recomputed when roles change. COSMETIC ONLY —
+   * no access check may read this, so drift past an expiry is harmless.
+   */
+  tierTag: text('tier_tag'),
   isPublic: boolean('is_public').default(true).notNull(),
   ...timestamps,
 });
@@ -95,7 +100,19 @@ export const roles = pgTable(
     id: bigint('id', { mode: 'number' }).generatedAlwaysAsIdentity().primaryKey(),
     slug: text('slug').notNull(),
     name: text('name').notNull(),
+    /**
+     * Legacy tier ladder. Access control NEVER reads this; the only remaining
+     * reader is tier-tag ordering for display. See ACCESS_MODEL_PLAN.md.
+     */
     rank: integer('rank').default(0).notNull(),
+    /** 'staff' | 'tier' | 'course' — keeps admin/support, Bronze/Silver and per-course roles apart. */
+    kind: text('kind').default('tier').notNull(),
+    /** Display tier shown for anyone holding this role, e.g. 'bronze'. Never an access gate. */
+    tag: text('tag'),
+    /** For kind='course': the course this role was created for. Access still goes through courseRoles. */
+    courseId: bigint('course_id', { mode: 'number' }).references(() => courses.id, {
+      onDelete: 'cascade',
+    }),
     isSystem: boolean('is_system').default(false).notNull(),
     ...timestamps,
   },
@@ -103,6 +120,10 @@ export const roles = pgTable(
     uniqueIndex('roles_slug_active_idx')
       .on(table.slug)
       .where(sql`${table.deletedAt} IS NULL`),
+    uniqueIndex('roles_course_own_active_idx')
+      .on(table.courseId)
+      .where(sql`${table.kind} = 'course' AND ${table.deletedAt} IS NULL`),
+    index('roles_kind_idx').on(table.kind),
   ],
 );
 
@@ -147,6 +168,12 @@ export const userRoles = pgTable(
       .references(() => roles.id, { onDelete: 'cascade' }),
     assignedAt: timestamp('assigned_at', { withTimezone: true }).defaultNow().notNull(),
     expiresAt: timestamp('expires_at', { withTimezone: true }),
+    /** The order that paid for this grant, when it came from a purchase. */
+    grantedByOrderId: bigint('granted_by_order_id', { mode: 'number' }).references(
+      () => paymentOrders.id,
+      { onDelete: 'set null' },
+    ),
+    revokedAt: timestamp('revoked_at', { withTimezone: true }),
     ...timestamps,
   },
   (table) => [primaryKey({ columns: [table.userId, table.roleId] })],
@@ -716,5 +743,197 @@ export const paymentAuditLog = pgTable(
     index('payment_audit_log_order_idx').on(table.razorpayOrderId),
     index('payment_audit_log_reg_idx').on(table.registrationId),
     index('payment_audit_log_user_idx').on(table.userId),
+  ],
+);
+
+/* ------------------------------------------------------------------------- *
+ * Access model (ACCESS_MODEL_PLAN.md)
+ *
+ * A user reaches a course, section or channel by HOLDING one of the roles
+ * listed against it. No rank is compared anywhere.
+ * ------------------------------------------------------------------------- */
+
+export const courseRoles = pgTable(
+  'course_roles',
+  {
+    id: bigint('id', { mode: 'number' }).generatedAlwaysAsIdentity().primaryKey(),
+    courseId: bigint('course_id', { mode: 'number' })
+      .notNull()
+      .references(() => courses.id, { onDelete: 'cascade' }),
+    roleId: bigint('role_id', { mode: 'number' })
+      .notNull()
+      .references(() => roles.id, { onDelete: 'cascade' }),
+    ...timestamps,
+  },
+  (table) => [
+    uniqueIndex('course_roles_course_role_active_idx')
+      .on(table.courseId, table.roleId)
+      .where(sql`${table.deletedAt} IS NULL`),
+    index('course_roles_role_idx').on(table.roleId),
+  ],
+);
+
+export const sectionRoles = pgTable(
+  'section_roles',
+  {
+    id: bigint('id', { mode: 'number' }).generatedAlwaysAsIdentity().primaryKey(),
+    sectionId: bigint('section_id', { mode: 'number' })
+      .notNull()
+      .references(() => sections.id, { onDelete: 'cascade' }),
+    roleId: bigint('role_id', { mode: 'number' })
+      .notNull()
+      .references(() => roles.id, { onDelete: 'cascade' }),
+    ...timestamps,
+  },
+  (table) => [
+    uniqueIndex('section_roles_section_role_active_idx')
+      .on(table.sectionId, table.roleId)
+      .where(sql`${table.deletedAt} IS NULL`),
+    index('section_roles_role_idx').on(table.roleId),
+  ],
+);
+
+export const channelRoles = pgTable(
+  'channel_roles',
+  {
+    id: bigint('id', { mode: 'number' }).generatedAlwaysAsIdentity().primaryKey(),
+    channelId: bigint('channel_id', { mode: 'number' })
+      .notNull()
+      .references(() => channels.id, { onDelete: 'cascade' }),
+    roleId: bigint('role_id', { mode: 'number' })
+      .notNull()
+      .references(() => roles.id, { onDelete: 'cascade' }),
+    /** 'read' | 'write' */
+    access: text('access').notNull(),
+    ...timestamps,
+  },
+  (table) => [
+    uniqueIndex('channel_roles_channel_role_access_active_idx')
+      .on(table.channelId, table.roleId, table.access)
+      .where(sql`${table.deletedAt} IS NULL`),
+    index('channel_roles_role_idx').on(table.roleId),
+  ],
+);
+
+/* ------------------------------------------------------------------------- *
+ * Commerce: what is sold, what was ordered, what money moved
+ * ------------------------------------------------------------------------- */
+
+export const programs = pgTable(
+  'programs',
+  {
+    id: bigint('id', { mode: 'number' }).generatedAlwaysAsIdentity().primaryKey(),
+    publicId: uuid('public_id').defaultRandom().notNull().unique(),
+    slug: text('slug').notNull(),
+    title: text('title').notNull(),
+    description: text('description'),
+    /** 'workshop' | 'course' | 'bundle' | 'subscription' */
+    kind: text('kind').notNull(),
+    pricePaise: integer('price_paise').notNull(),
+    /** Strikethrough / "was" price, display only. */
+    mrpPaise: integer('mrp_paise'),
+    currency: text('currency').default('INR').notNull(),
+    /** NULL = lifetime access. */
+    accessDurationDays: integer('access_duration_days'),
+    isActive: boolean('is_active').default(true).notNull(),
+    sortOrder: integer('sort_order').default(0).notNull(),
+    metadata: jsonb('metadata').$type<Record<string, unknown>>().default({}).notNull(),
+    ...timestamps,
+  },
+  (table) => [
+    uniqueIndex('programs_slug_active_idx')
+      .on(table.slug)
+      .where(sql`${table.deletedAt} IS NULL`),
+    index('programs_kind_active_idx').on(table.kind, table.isActive),
+  ],
+);
+
+/**
+ * What a purchase grants. Roles are the ONLY grant — course access follows from
+ * courseRoles. There is deliberately no program_courses table: two paths to the
+ * same answer is how access models rot.
+ */
+export const programRoles = pgTable(
+  'program_roles',
+  {
+    id: bigint('id', { mode: 'number' }).generatedAlwaysAsIdentity().primaryKey(),
+    programId: bigint('program_id', { mode: 'number' })
+      .notNull()
+      .references(() => programs.id, { onDelete: 'cascade' }),
+    roleId: bigint('role_id', { mode: 'number' })
+      .notNull()
+      .references(() => roles.id, { onDelete: 'restrict' }),
+    /** NULL = inherit programs.access_duration_days. */
+    durationDays: integer('duration_days'),
+    ...timestamps,
+  },
+  (table) => [
+    uniqueIndex('program_roles_program_role_active_idx')
+      .on(table.programId, table.roleId)
+      .where(sql`${table.deletedAt} IS NULL`),
+  ],
+);
+
+export const paymentOrders = pgTable(
+  'payment_orders',
+  {
+    id: bigint('id', { mode: 'number' }).generatedAlwaysAsIdentity().primaryKey(),
+    publicId: uuid('public_id').defaultRandom().notNull().unique(),
+    programId: bigint('program_id', { mode: 'number' })
+      .notNull()
+      .references(() => programs.id, { onDelete: 'restrict' }),
+    /** NULL for guest checkout until the buyer is onboarded. */
+    userId: bigint('user_id', { mode: 'number' }).references(() => users.id, {
+      onDelete: 'set null',
+    }),
+    buyerName: text('buyer_name').notNull(),
+    buyerEmail: text('buyer_email').notNull(),
+    buyerPhone: text('buyer_phone'),
+    amountPaise: integer('amount_paise').notNull(),
+    currency: text('currency').default('INR').notNull(),
+    gateway: text('gateway').default('razorpay').notNull(),
+    gatewayOrderId: text('gateway_order_id').notNull(),
+    gatewayPaymentId: text('gateway_payment_id'),
+    /** 'pending' | 'paid' | 'failed' | 'expired' | 'refunded' */
+    status: text('status').default('pending').notNull(),
+    receipt: text('receipt').notNull(),
+    paidAt: timestamp('paid_at', { withTimezone: true }),
+    metadata: jsonb('metadata').$type<Record<string, unknown>>().default({}).notNull(),
+    ...timestamps,
+  },
+  (table) => [
+    uniqueIndex('payment_orders_gateway_order_idx').on(table.gateway, table.gatewayOrderId),
+    index('payment_orders_user_status_idx').on(table.userId, table.status),
+    index('payment_orders_email_idx').on(table.buyerEmail),
+  ],
+);
+
+/**
+ * Append-only. Never UPDATE, never soft-delete: a correction is a new row.
+ * Deliberately has no updatedAt/deletedAt for that reason.
+ */
+export const paymentLedger = pgTable(
+  'payment_ledger',
+  {
+    id: bigint('id', { mode: 'number' }).generatedAlwaysAsIdentity().primaryKey(),
+    publicId: uuid('public_id').defaultRandom().notNull().unique(),
+    orderId: bigint('order_id', { mode: 'number' })
+      .notNull()
+      .references(() => paymentOrders.id, { onDelete: 'restrict' }),
+    userId: bigint('user_id', { mode: 'number' }).references(() => users.id, {
+      onDelete: 'set null',
+    }),
+    /** 'charge' | 'refund' | 'adjustment' */
+    entryType: text('entry_type').notNull(),
+    /** Positive for a charge, negative for a refund. */
+    amountPaise: integer('amount_paise').notNull(),
+    gatewayPaymentId: text('gateway_payment_id'),
+    gatewayRefundId: text('gateway_refund_id'),
+    note: text('note'),
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [
+    index('payment_ledger_order_idx').on(table.orderId),
+    index('payment_ledger_user_idx').on(table.userId),
   ],
 );

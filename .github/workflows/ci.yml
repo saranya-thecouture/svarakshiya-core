@@ -96,6 +96,22 @@ jobs:
           SEED_SUPPORT_PASSWORD: ${{ secrets.SEED_SUPPORT_PASSWORD }}
         run: bun run db:seed:all-env
 
+      # ACCESS_MODEL_PLAN.md phases 1b-2. Idempotent, metadata only: it writes no
+      # user_roles row, so nobody's access changes. Run from the script rather than
+      # by hand so no environment can end up classified differently from another.
+      - name: Backfill Access Model (Preview DB)
+        env:
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+        run: bun run db:backfill:access-model
+
+      # Read-only gate: fails the deploy if any user would gain or lose access.
+      # Remove this step in phase 6, when the min_role_rank columns are dropped and
+      # there is no longer an old rule to compare against.
+      - name: Verify Access Parity (Preview DB)
+        env:
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+        run: bun run db:verify:access-parity
+
       - name: Install Vercel CLI
         run: bun add -g vercel
 
