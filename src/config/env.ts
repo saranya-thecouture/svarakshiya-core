@@ -54,11 +54,11 @@ const envSchema = z.object({
    *   static - one fixed code accepted for every signup. A deliberate backdoor
    *            for local work, refused unless NODE_ENV is development or test.
    */
-  SIGNUP_OTP_DELIVERY: z.enum(['email', 'stored', 'static']).default('email'),
+  SIGNUP_OTP_DELIVERY: z.enum(['email', 'stored', 'static']).optional(),
   SIGNUP_OTP_STATIC_CODE: z
     .string()
     .regex(/^\d{6}$/, 'SIGNUP_OTP_STATIC_CODE must be exactly 6 digits')
-    .optional(),
+    .default('000000'),
 });
 
 const parsed = envSchema.safeParse(process.env);
@@ -68,28 +68,38 @@ if (!parsed.success) {
   process.exit(1);
 }
 
-export const env = parsed.data;
+/**
+ * Each environment already declares what it is, so the sensible delivery
+ * follows from NODE_ENV and nothing extra has to be set to work locally.
+ * SIGNUP_OTP_DELIVERY overrides it where an environment wants something else —
+ * a developer pointing at a real mailbox, say.
+ */
+const DELIVERY_BY_ENV = {
+  development: 'static',
+  test: 'static',
+  staging: 'stored',
+  production: 'email',
+} as const;
+
+const signupOtpDelivery = parsed.data.SIGNUP_OTP_DELIVERY ?? DELIVERY_BY_ENV[parsed.data.NODE_ENV];
+
+export const env = { ...parsed.data, SIGNUP_OTP_DELIVERY: signupOtpDelivery };
 
 // A fixed code lets anyone confirm any address, so it is refused anywhere that
 // is not a developer's own machine. This is a boot failure rather than a
-// warning on purpose: a server that silently accepted 000000 would be worse
-// than one that will not start.
-if (env.SIGNUP_OTP_DELIVERY === 'static') {
-  if (env.NODE_ENV !== 'development' && env.NODE_ENV !== 'test') {
-    console.error(
-      `SIGNUP_OTP_DELIVERY=static is only allowed when NODE_ENV is development or test (it is "${env.NODE_ENV}"). Use "stored" for a shared test environment.`,
-    );
-    process.exit(1);
-  }
-  if (!env.SIGNUP_OTP_STATIC_CODE) {
-    console.error('SIGNUP_OTP_DELIVERY=static also needs SIGNUP_OTP_STATIC_CODE (6 digits).');
-    process.exit(1);
-  }
+// warning on purpose: a server that silently accepted a known code would be
+// worse than one that will not start. It is the backstop for an environment
+// that sets the override by hand; the mapping above never reaches it.
+if (signupOtpDelivery === 'static' && env.NODE_ENV !== 'development' && env.NODE_ENV !== 'test') {
+  console.error(
+    `SIGNUP_OTP_DELIVERY=static is only allowed when NODE_ENV is development or test (it is "${env.NODE_ENV}"). Use "stored" for a shared test environment.`,
+  );
+  process.exit(1);
 }
 
 // Allowed, because the code stays random and reading it needs database access,
 // but it is not what production should be doing.
-if (env.SIGNUP_OTP_DELIVERY === 'stored' && env.NODE_ENV === 'production') {
+if (signupOtpDelivery === 'stored' && env.NODE_ENV === 'production') {
   console.warn(
     'SIGNUP_OTP_DELIVERY=stored keeps confirmation codes in plain text. Use "email" in production.',
   );
