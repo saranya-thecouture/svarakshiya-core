@@ -26,7 +26,7 @@ import {
   isSignupOtpRequired,
   issueVerificationCode,
   resendVerificationCode,
-} from './email-verification.service.js';
+} from './verification.service.js';
 import type {
   AvatarUploadBody,
   GoogleAuthBody,

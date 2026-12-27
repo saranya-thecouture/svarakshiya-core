@@ -1,1 +1,0 @@
-ALTER TABLE "email_verifications" ADD COLUMN "dev_code" text;

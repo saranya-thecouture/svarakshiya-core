@@ -2,14 +2,14 @@ import crypto from 'node:crypto';
 import bcrypt from 'bcryptjs';
 import { and, desc, eq, isNull } from 'drizzle-orm';
 import { db } from '../../db/index.js';
-import { emailVerifications, users } from '../../db/schema.js';
+import { authVerifications, users } from '../../db/schema.js';
 import { env } from '../../config/env.js';
 import { AppError } from '../../lib/errors.js';
 import { getPreferenceString, isFeatureEnabled } from '../config/config.service.js';
 import { sendTemplatedEmail } from '../mail/mail.service.js';
 
 /**
- * Signup email confirmation.
+ * Signup confirmation codes.
  *
  * Only accounts created while signup_otp_required is on get a row here, and the
  * row is kept after it is used. That is what lets the login gate tell "created
@@ -31,6 +31,15 @@ const MAX_SENDS = 5;
 const BCRYPT_ROUNDS = 10;
 
 export const OTP_TEMPLATE_KEY = 'email_signup_otp';
+
+/** What these codes are for. Password reset and login would be siblings. */
+const PURPOSE_SIGNUP = 'signup';
+
+/**
+ * How the code is delivered. Only email exists today; the column is here so
+ * that adding SMS is a new value and a new sender, not a new table.
+ */
+const CHANNEL_EMAIL = 'email';
 
 export async function isSignupOtpRequired(): Promise<boolean> {
   return isFeatureEnabled('signup_otp_required', false);
@@ -89,13 +98,26 @@ export async function issueVerificationCode(params: {
   const codeHash = await bcrypt.hash(code, BCRYPT_ROUNDS);
   const expiresAt = new Date(Date.now() + CODE_TTL_MINUTES * 60_000);
 
+  // Any earlier outstanding code for this purpose stops being usable. The
+  // partial unique index would refuse a second live row anyway; doing it here
+  // means the old code dies the moment a new one is issued.
   await db
-    .update(emailVerifications)
+    .update(authVerifications)
     .set({ deletedAt: new Date() })
-    .where(and(eq(emailVerifications.userId, params.userId), isNull(emailVerifications.deletedAt)));
+    .where(
+      and(
+        eq(authVerifications.userId, params.userId),
+        eq(authVerifications.purpose, PURPOSE_SIGNUP),
+        isNull(authVerifications.verifiedAt),
+        isNull(authVerifications.deletedAt),
+      ),
+    );
 
-  await db.insert(emailVerifications).values({
+  await db.insert(authVerifications).values({
     userId: params.userId,
+    purpose: PURPOSE_SIGNUP,
+    channel: CHANNEL_EMAIL,
+    destination: params.email,
     codeHash,
     devCode: devCodeFor(code),
     expiresAt,
@@ -105,13 +127,20 @@ export async function issueVerificationCode(params: {
   return { expiresAt };
 }
 
-/** The account's live verification row, if it has one. */
+/** The account's outstanding signup code, if it has one. */
 async function findPending(userId: number) {
   const [row] = await db
     .select()
-    .from(emailVerifications)
-    .where(and(eq(emailVerifications.userId, userId), isNull(emailVerifications.deletedAt)))
-    .orderBy(desc(emailVerifications.id))
+    .from(authVerifications)
+    .where(
+      and(
+        eq(authVerifications.userId, userId),
+        eq(authVerifications.purpose, PURPOSE_SIGNUP),
+        isNull(authVerifications.verifiedAt),
+        isNull(authVerifications.deletedAt),
+      ),
+    )
+    .orderBy(desc(authVerifications.id))
     .limit(1);
   return row ?? null;
 }
@@ -128,10 +157,12 @@ export async function isAwaitingVerification(userId: number): Promise<boolean> {
     .limit(1);
   if (!user || user.emailVerifiedAt) return false;
 
+  // Any signup row at all, confirmed or not, deleted or not: its existence is
+  // what says this account was created while verification was required.
   const [row] = await db
-    .select({ id: emailVerifications.id })
-    .from(emailVerifications)
-    .where(eq(emailVerifications.userId, userId))
+    .select({ id: authVerifications.id })
+    .from(authVerifications)
+    .where(and(eq(authVerifications.userId, userId), eq(authVerifications.purpose, PURPOSE_SIGNUP)))
     .limit(1);
   return Boolean(row);
 }
@@ -167,9 +198,9 @@ export async function confirmVerificationCode(userId: number, code: string): Pro
   if (!matches) {
     // Counted before the error is thrown, so a failed guess always costs one.
     await db
-      .update(emailVerifications)
+      .update(authVerifications)
       .set({ attempts: pending.attempts + 1 })
-      .where(eq(emailVerifications.id, pending.id));
+      .where(eq(authVerifications.id, pending.id));
 
     const left = MAX_ATTEMPTS - (pending.attempts + 1);
     throw new AppError(
@@ -186,9 +217,9 @@ export async function confirmVerificationCode(userId: number, code: string): Pro
     await tx.update(users).set({ emailVerifiedAt: now }).where(eq(users.id, userId));
     // Kept, not deleted: its presence is what marks the account as OTP-era.
     await tx
-      .update(emailVerifications)
-      .set({ consumedAt: now })
-      .where(eq(emailVerifications.id, pending.id));
+      .update(authVerifications)
+      .set({ verifiedAt: now })
+      .where(eq(authVerifications.id, pending.id));
   });
 }
 
@@ -227,7 +258,7 @@ export async function resendVerificationCode(params: {
   const expiresAt = new Date(Date.now() + CODE_TTL_MINUTES * 60_000);
 
   await db
-    .update(emailVerifications)
+    .update(authVerifications)
     .set({
       codeHash,
       devCode: devCodeFor(code),
@@ -236,7 +267,7 @@ export async function resendVerificationCode(params: {
       sendCount: pending.sendCount + 1,
       lastSentAt: new Date(),
     })
-    .where(eq(emailVerifications.id, pending.id));
+    .where(eq(authVerifications.id, pending.id));
 
   await sendCodeEmail({ email: params.email, studentName: params.studentName, code });
   return { expiresAt };

@@ -1,6 +1,6 @@
 import { and, desc, eq, isNull } from 'drizzle-orm';
 import { db, pool } from './index.js';
-import { emailVerifications, users } from './schema.js';
+import { authVerifications, users } from './schema.js';
 
 /**
  * Print the current signup confirmation code for an address.
@@ -21,15 +21,15 @@ async function main(): Promise<void> {
 
   const [row] = await db
     .select({
-      devCode: emailVerifications.devCode,
-      expiresAt: emailVerifications.expiresAt,
-      consumedAt: emailVerifications.consumedAt,
-      attempts: emailVerifications.attempts,
+      devCode: authVerifications.devCode,
+      expiresAt: authVerifications.expiresAt,
+      verifiedAt: authVerifications.verifiedAt,
+      attempts: authVerifications.attempts,
     })
-    .from(emailVerifications)
-    .innerJoin(users, eq(users.id, emailVerifications.userId))
-    .where(and(eq(users.email, email), isNull(emailVerifications.deletedAt)))
-    .orderBy(desc(emailVerifications.createdAt))
+    .from(authVerifications)
+    .innerJoin(users, eq(users.id, authVerifications.userId))
+    .where(and(eq(users.email, email), isNull(authVerifications.deletedAt)))
+    .orderBy(desc(authVerifications.createdAt))
     .limit(1);
 
   if (!row) {
@@ -47,7 +47,7 @@ async function main(): Promise<void> {
   const expired = row.expiresAt <= new Date();
   console.log(`code:    ${row.devCode}`);
   console.log(`expires: ${row.expiresAt.toISOString()}${expired ? '  (already expired)' : ''}`);
-  if (row.consumedAt) console.log(`used:    ${row.consumedAt.toISOString()}`);
+  if (row.verifiedAt) console.log(`verified: ${row.verifiedAt.toISOString()}`);
   if (row.attempts > 0) console.log(`wrong guesses so far: ${row.attempts}`);
 }
 
