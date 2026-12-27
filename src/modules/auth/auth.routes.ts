@@ -12,7 +12,11 @@ import {
   meResponseSchema,
   refreshBodySchema,
   registerBodySchema,
+  registerResponseSchema,
+  resendVerificationBodySchema,
+  resendVerificationResponseSchema,
   updateMeBodySchema,
+  verifyEmailBodySchema,
 } from './auth.schema.js';
 import {
   createAvatarUploadUrl,
@@ -21,9 +25,11 @@ import {
   loginOrRegisterWithGoogle,
   loginWithPassword,
   registerWithPassword,
+  resendSignupVerification,
   revokeRefreshToken,
   rotateRefreshToken,
   updateMeProfile,
+  verifySignupEmail,
 } from './auth.service.js';
 
 export async function authRoutes(app: FastifyInstance): Promise<void> {
@@ -37,13 +43,52 @@ export async function authRoutes(app: FastifyInstance): Promise<void> {
         summary: 'Register a new user with email, username, password, and profile',
         body: registerBodySchema,
         response: {
-          201: authTokensResponseSchema,
+          201: registerResponseSchema,
         },
       },
     },
     async (request, reply) => {
       const result = await registerWithPassword(request.body, request.headers['user-agent']);
       return reply.status(201).send(result);
+    },
+  );
+
+  typed.post(
+    '/verify-email',
+    {
+      schema: {
+        tags: ['Auth'],
+        summary: 'Confirm a signup with the 6-digit code emailed to the address',
+        body: verifyEmailBodySchema,
+        response: {
+          200: authTokensResponseSchema,
+        },
+      },
+    },
+    async (request, reply) => {
+      const result = await verifySignupEmail({
+        ...request.body,
+        deviceInfo: request.body.deviceInfo ?? request.headers['user-agent'],
+      });
+      return reply.status(200).send(result);
+    },
+  );
+
+  typed.post(
+    '/resend-verification',
+    {
+      schema: {
+        tags: ['Auth'],
+        summary: 'Send the signup confirmation code again',
+        body: resendVerificationBodySchema,
+        response: {
+          200: resendVerificationResponseSchema,
+        },
+      },
+    },
+    async (request, reply) => {
+      const result = await resendSignupVerification(request.body);
+      return reply.status(200).send(result);
     },
   );
 

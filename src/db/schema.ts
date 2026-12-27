@@ -33,6 +33,10 @@ export const users = pgTable(
     phone: text('phone'),
     passwordHash: text('password_hash'),
     isActive: boolean('is_active').default(true).notNull(),
+    // Null on every account that existed before signup OTP, which is why the
+    // login gate asks whether a verification row exists rather than reading
+    // this column on its own: nobody is locked out retroactively.
+    emailVerifiedAt: timestamp('email_verified_at', { withTimezone: true }),
     lastLoginAt: timestamp('last_login_at', { withTimezone: true }),
     ...timestamps,
   },
@@ -196,6 +200,72 @@ export const apiPermissions = pgTable(
     uniqueIndex('api_permissions_method_route_active_idx')
       .on(table.method, table.routePattern)
       .where(sql`${table.deletedAt} IS NULL`),
+  ],
+);
+
+/**
+ * One row per signup that was asked to confirm its email address.
+ *
+ * The row surviving after use is deliberate: its presence is what marks an
+ * account as having been created while signup OTP was on, so accounts made
+ * before the feature keep signing in untouched.
+ */
+/**
+ * One-time codes, whatever carries them.
+ *
+ * The channel is a column rather than part of the table name: the same code,
+ * the same expiry and the same abuse limits apply whether it goes by email,
+ * SMS or anything added later, and only delivery differs. This is the shape
+ * Twilio Verify uses for the same reason.
+ *
+ * `purpose` keeps one table serving signup, password reset and whatever comes
+ * next, instead of a near-identical table per flow.
+ */
+export const authVerifications = pgTable(
+  'auth_verifications',
+  {
+    id: bigint('id', { mode: 'number' }).generatedAlwaysAsIdentity().primaryKey(),
+    publicId: uuid('public_id').defaultRandom().notNull().unique(),
+    userId: bigint('user_id', { mode: 'number' })
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    /** What the code is for: 'signup', later 'password_reset', 'login', ... */
+    purpose: text('purpose').default('signup').notNull(),
+    /** How it was sent: 'email', later 'sms', 'whatsapp', ... */
+    channel: text('channel').default('email').notNull(),
+    /**
+     * Where it was sent — an address, a number, whatever the channel takes.
+     * Recorded rather than looked up, because the destination at the time is
+     * what matters: a code sent to an old address must not be confirmable by
+     * someone who has since changed it.
+     */
+    destination: text('destination').notNull(),
+    /** The code is never stored: a leaked table cannot be replayed. */
+    codeHash: text('code_hash').notNull(),
+    /**
+     * The same code in plain text, written only outside production so an
+     * environment with no mailbox can read it back. Never used to verify —
+     * `code_hash` is the only thing compared — so there is no second way in.
+     */
+    devCode: text('dev_code'),
+    expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(),
+    /** When the right code was entered. Null while still outstanding. */
+    verifiedAt: timestamp('verified_at', { withTimezone: true }),
+    /** Wrong guesses against the current code; the code is burned at the cap. */
+    attempts: integer('attempts').default(0).notNull(),
+    /** Codes issued for this verification, counting the first. Caps delivery cost. */
+    sendCount: integer('send_count').default(1).notNull(),
+    lastSentAt: timestamp('last_sent_at', { withTimezone: true }).defaultNow().notNull(),
+    ...timestamps,
+  },
+  (table) => [
+    index('auth_verifications_user_idx').on(table.userId),
+    index('auth_verifications_expires_idx').on(table.expiresAt),
+    // One outstanding code per person per purpose. Confirmed rows stay, which
+    // is what marks an account as created under verification.
+    uniqueIndex('auth_verifications_pending_uq')
+      .on(table.userId, table.purpose)
+      .where(sql`${table.verifiedAt} IS NULL AND ${table.deletedAt} IS NULL`),
   ],
 );
 

@@ -134,6 +134,40 @@ export const avatarUploadBodySchema = z.object({
 export type AvatarUploadBody = z.infer<typeof avatarUploadBodySchema>;
 
 export type UpdateMeBody = z.infer<typeof updateMeBodySchema>;
+/** Registration's other outcome: the account exists, the session does not yet. */
+export const verificationRequiredResponseSchema = z.object({
+  verificationRequired: z.literal(true),
+  email: z.string().email(),
+  expiresAt: z.string(),
+});
+
+/**
+ * Register answers with one shape or the other depending on whether signup OTP
+ * is on. A union keeps the generated client honest about that, instead of
+ * letting it assume tokens are always there.
+ */
+export const registerResponseSchema = z.union([
+  authTokensResponseSchema,
+  verificationRequiredResponseSchema,
+]);
+
+export const verifyEmailBodySchema = z.object({
+  email: z.string().trim().toLowerCase().email(),
+  code: z
+    .string()
+    .trim()
+    .regex(/^\d{6}$/, 'Enter the 6-digit code from your email'),
+  deviceInfo: z.string().max(255).optional(),
+});
+
+export const resendVerificationBodySchema = z.object({
+  email: z.string().trim().toLowerCase().email(),
+});
+
+export const resendVerificationResponseSchema = z.object({ sent: z.literal(true) });
+
+export type VerifyEmailBody = z.infer<typeof verifyEmailBodySchema>;
+export type ResendVerificationBody = z.infer<typeof resendVerificationBodySchema>;
 export type RegisterBody = z.infer<typeof registerBodySchema>;
 export type LoginBody = z.infer<typeof loginBodySchema>;
 export type GoogleAuthBody = z.infer<typeof googleAuthBodySchema>;

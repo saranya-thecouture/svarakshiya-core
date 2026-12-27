@@ -68,6 +68,9 @@ export async function sendMail(
     console.info(
       `[mail:console] to=${input.to} from="${formattedFrom}" subject="${input.subject}"`,
     );
+    // The body too: without it a signup code sent in a console-mail
+    // environment would be unreadable, and nobody could finish signing up.
+    console.info(`[mail:console] body:\n${input.text}`);
     return { delivered: true, mode: 'console' };
   }
 

@@ -4,6 +4,12 @@
 
 ---
 
+> **Not yet in this document:** the access-model tables (`course_roles`,
+> `section_roles`, `channel_roles`, `programs`, `program_roles`,
+> `payment_orders`, `payment_ledger`) are specified in
+> [../ACCESS_MODEL_PLAN.md](../ACCESS_MODEL_PLAN.md) and should be folded in here
+> once that work finishes. The workshop tables are also missing.
+
 ## 0. Key ID & Identity Decisions
 
 - **Dual-Key Strategy (`bigint` PK + `uuid` `public_id`):**
@@ -39,6 +45,7 @@ erDiagram
     users ||--|| user_profiles : "profile"
     users ||--o{ oauth_accounts : "google/oauth"
     users ||--o{ refresh_tokens : "sessions"
+    users ||--o{ auth_verifications : "one-time codes"
     users ||--o{ user_roles : "assigned"
     roles ||--o{ user_roles : "held by"
     roles ||--o{ role_permissions : "grants"
@@ -52,8 +59,22 @@ erDiagram
         text email UK
         text phone UK
         boolean is_active
+        timestamptz email_verified_at "null until confirmed; set at creation for Google"
         timestamptz last_login_at
         timestamptz deleted_at
+    }
+    auth_verifications {
+        bigint id PK
+        bigint user_id FK
+        text purpose "signup | later password_reset, login"
+        text channel "email | later sms, whatsapp"
+        text destination "address or number it was sent to"
+        text code_hash "bcrypt; the only copy in production"
+        text dev_code "plain code, non-production delivery only, else null"
+        timestamptz expires_at "10 minutes"
+        timestamptz verified_at "null while outstanding"
+        int attempts "5 wrong guesses burns the code"
+        int send_count "5 codes max, 60s apart"
     }
     user_profiles {
         bigint user_id PK
@@ -97,6 +118,32 @@ erDiagram
         bigint permission_id PK
     }
 ```
+
+> **One-time codes.** `channel` is a column, not part of the table name: the
+> code, the expiry and the abuse limits are the same whether it travels by
+> email, SMS or anything added later, and only the sender differs. `purpose`
+> keeps one table serving signup, password reset and whatever follows.
+> `destination` records where the code actually went, so a code sent to an
+> address the account has since changed cannot be confirmed by whoever holds
+> the new one.
+>
+> A signup row exists only for an account created while `signup_otp_required`
+> was on, and it is kept after use. Its presence — not `email_verified_at` — is
+> what distinguishes "created under confirmation and not yet confirmed" from
+> "existed before the feature", which is why turning the flag on cannot lock
+> out earlier accounts. Google sign-in never creates one.
+>
+> Resending issues a **new** code and overwrites the hash, so the previous
+> message stops working at once; `attempts` resets with it. The three counters
+> guard three different things: `attempts` is brute force against the current
+> code, `send_count` is total delivery cost per verification, `last_sent_at` is
+> the cooldown between sends.
+>
+> `code_hash` is the only value verification ever compares, in every
+> environment. `dev_code` is a read-only plaintext copy written only where
+> `NODE_ENV` resolves delivery to something other than `email` (see
+> `src/config/env.ts`), so an environment with no mailbox can read the code
+> back. In production it is always null.
 
 ### 2B. LMS Core & Progress _(Assignments/Submissions Deferred)_
 

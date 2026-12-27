@@ -33,7 +33,8 @@
     "format": "prettier --write .",
     "format:check": "prettier --check .",
     "check": "bun run format:check && bun run lint && bun run typecheck",
-    "prepare": "husky"
+    "prepare": "husky",
+    "otp:show": "tsx src/db/showOtp.ts"
   },
   "lint-staged": {
     "*.{ts,tsx,js,mjs,cjs,json,md}": [

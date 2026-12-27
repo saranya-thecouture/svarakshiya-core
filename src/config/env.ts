@@ -41,6 +41,24 @@ const envSchema = z.object({
   RAZORPAY_KEY_SECRET: z.string().optional(),
   RAZORPAY_WEBHOOK_SECRET: z.string().optional(),
   WORKSHOP_WHATSAPP_URL: z.string().optional(),
+  /**
+   * How a signup confirmation code reaches the person. The flow itself is the
+   * same everywhere, so it is exercised in every environment rather than only
+   * in production.
+   *
+   *   email  - random code, only its hash is kept, delivered by the mail
+   *            provider. The default, and the only mode production may use.
+   *   stored - random code, kept in plain text on the row as well, so it can be
+   *            read from the database. For a shared test environment: the code
+   *            is still unguessable, and reading it needs database access.
+   *   static - one fixed code accepted for every signup. A deliberate backdoor
+   *            for local work, refused unless NODE_ENV is development or test.
+   */
+  SIGNUP_OTP_DELIVERY: z.enum(['email', 'stored', 'static']).optional(),
+  SIGNUP_OTP_STATIC_CODE: z
+    .string()
+    .regex(/^\d{6}$/, 'SIGNUP_OTP_STATIC_CODE must be exactly 6 digits')
+    .default('000000'),
 });
 
 const parsed = envSchema.safeParse(process.env);
@@ -50,4 +68,39 @@ if (!parsed.success) {
   process.exit(1);
 }
 
-export const env = parsed.data;
+/**
+ * Each environment already declares what it is, so the sensible delivery
+ * follows from NODE_ENV and nothing extra has to be set to work locally.
+ * SIGNUP_OTP_DELIVERY overrides it where an environment wants something else —
+ * a developer pointing at a real mailbox, say.
+ */
+const DELIVERY_BY_ENV = {
+  development: 'static',
+  test: 'static',
+  staging: 'stored',
+  production: 'email',
+} as const;
+
+const signupOtpDelivery = parsed.data.SIGNUP_OTP_DELIVERY ?? DELIVERY_BY_ENV[parsed.data.NODE_ENV];
+
+export const env = { ...parsed.data, SIGNUP_OTP_DELIVERY: signupOtpDelivery };
+
+// A fixed code lets anyone confirm any address, so it is refused anywhere that
+// is not a developer's own machine. This is a boot failure rather than a
+// warning on purpose: a server that silently accepted a known code would be
+// worse than one that will not start. It is the backstop for an environment
+// that sets the override by hand; the mapping above never reaches it.
+if (signupOtpDelivery === 'static' && env.NODE_ENV !== 'development' && env.NODE_ENV !== 'test') {
+  console.error(
+    `SIGNUP_OTP_DELIVERY=static is only allowed when NODE_ENV is development or test (it is "${env.NODE_ENV}"). Use "stored" for a shared test environment.`,
+  );
+  process.exit(1);
+}
+
+// Allowed, because the code stays random and reading it needs database access,
+// but it is not what production should be doing.
+if (signupOtpDelivery === 'stored' && env.NODE_ENV === 'production') {
+  console.warn(
+    'SIGNUP_OTP_DELIVERY=stored keeps confirmation codes in plain text. Use "email" in production.',
+  );
+}

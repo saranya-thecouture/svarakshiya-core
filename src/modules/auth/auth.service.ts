@@ -20,6 +20,13 @@ import { getUserAuthContext } from '../../lib/rbac.js';
 import { s3Client } from '../../lib/s3.js';
 import { getPreferenceString } from '../config/config.service.js';
 import { sendTemplatedEmail } from '../mail/mail.service.js';
+import {
+  confirmVerificationCode,
+  isAwaitingVerification,
+  isSignupOtpRequired,
+  issueVerificationCode,
+  resendVerificationCode,
+} from './verification.service.js';
 import type {
   AvatarUploadBody,
   GoogleAuthBody,
@@ -212,8 +219,92 @@ export async function registerWithPassword(input: RegisterBody, deviceInfo?: str
     return newUser;
   });
 
+  if (await isSignupOtpRequired()) {
+    // No tokens yet. The welcome email waits too, so the first thing in the
+    // inbox is the code and not a "you're all set" that is not true.
+    const { expiresAt } = await issueVerificationCode({
+      userId: created.id,
+      email: input.email,
+      studentName: input.firstName,
+    });
+    return {
+      verificationRequired: true as const,
+      email: input.email,
+      expiresAt: expiresAt.toISOString(),
+    };
+  }
+
   void sendRegistrationWelcomeEmail(input.email, input.firstName, input.username);
   return issueSessionTokens(created.id, created.publicId, deviceInfo);
+}
+
+/** Confirms a signup code and, on success, starts the session it was holding. */
+export async function verifySignupEmail(input: {
+  email: string;
+  code: string;
+  deviceInfo?: string;
+}) {
+  const email = input.email.toLowerCase();
+  const [user] = await db
+    .select({
+      id: users.id,
+      publicId: users.publicId,
+      username: users.username,
+      isActive: users.isActive,
+    })
+    .from(users)
+    .where(and(eq(users.email, email), isNull(users.deletedAt)))
+    .limit(1);
+
+  if (!user) {
+    throw new AppError(404, 'ACCOUNT_NOT_FOUND', 'No account found for that email address');
+  }
+  if (!user.isActive) {
+    throw new AppError(403, 'ACCOUNT_SUSPENDED', 'Your account has been suspended');
+  }
+
+  await confirmVerificationCode(user.id, input.code);
+
+  const [profile] = await db
+    .select({ firstName: userProfiles.firstName })
+    .from(userProfiles)
+    .where(eq(userProfiles.userId, user.id))
+    .limit(1);
+
+  await db.update(users).set({ lastLoginAt: new Date() }).where(eq(users.id, user.id));
+  void sendRegistrationWelcomeEmail(email, profile?.firstName ?? user.username, user.username);
+  return issueSessionTokens(user.id, user.publicId, input.deviceInfo);
+}
+
+/**
+ * Sends the signup code again. Answers the same whether or not the address is
+ * one of ours, so this cannot be used to find out who has an account — except
+ * for the throttling errors, which only reach someone who already has one.
+ */
+export async function resendSignupVerification(input: { email: string }) {
+  const email = input.email.toLowerCase();
+  const [user] = await db
+    .select({ id: users.id, username: users.username, emailVerifiedAt: users.emailVerifiedAt })
+    .from(users)
+    .where(and(eq(users.email, email), isNull(users.deletedAt)))
+    .limit(1);
+
+  if (!user || user.emailVerifiedAt) {
+    return { sent: true as const };
+  }
+
+  const [profile] = await db
+    .select({ firstName: userProfiles.firstName })
+    .from(userProfiles)
+    .where(eq(userProfiles.userId, user.id))
+    .limit(1);
+
+  await resendVerificationCode({
+    userId: user.id,
+    email,
+    studentName: profile?.firstName ?? user.username,
+  });
+  return { sent: true as const };
 }
 
 function sendRegistrationWelcomeEmail(email: string, studentName: string, username: string): void {
@@ -263,6 +354,16 @@ export async function loginWithPassword(input: LoginBody) {
   const isMatch = await bcrypt.compare(input.password, user.passwordHash);
   if (!isMatch) {
     throw new AppError(401, 'INVALID_CREDENTIALS', 'Invalid email/username or password');
+  }
+
+  // Only accounts created while signup OTP was on can be awaiting it, so this
+  // cannot shut out anyone who registered before the feature existed.
+  if (await isAwaitingVerification(user.id)) {
+    throw new AppError(
+      403,
+      'EMAIL_NOT_VERIFIED',
+      'Confirm your email address to finish setting up this account.',
+    );
   }
 
   await db.update(users).set({ lastLoginAt: new Date() }).where(eq(users.id, user.id));
@@ -360,7 +461,10 @@ export async function loginOrRegisterWithGoogle(input: GoogleAuthBody) {
           .where(eq(userProfiles.userId, emailOwner.id));
       }
 
-      await tx.update(users).set({ lastLoginAt: new Date() }).where(eq(users.id, emailOwner.id));
+      await tx
+        .update(users)
+        .set({ emailVerifiedAt: new Date(), lastLoginAt: new Date() })
+        .where(eq(users.id, emailOwner.id));
     });
 
     return issueSessionTokens(emailOwner.id, emailOwner.publicId, input.deviceInfo);
@@ -373,6 +477,9 @@ export async function loginOrRegisterWithGoogle(input: GoogleAuthBody) {
         username: generateUsernameCandidate(google.email),
         email: google.email,
         passwordHash: null,
+        // Google rejects the ID token unless the address is verified, so there
+        // is nothing left for us to confirm.
+        emailVerifiedAt: new Date(),
         lastLoginAt: new Date(),
       })
       .returning({ id: users.id, publicId: users.publicId });
@@ -477,7 +584,7 @@ export async function rotateRefreshToken(refreshToken: string, deviceInfo?: stri
   try {
     payload = await verifyRefreshToken(refreshToken);
   } catch {
-    throw new AppError(401, 'INVALID_REFRESH_TOKEN', 'Refresh token is invalid or expired');
+    throw new AppError(401, 'SESSION_EXPIRED', 'Your session has expired. Please sign in again.');
   }
 
   const tokenHash = hashToken(refreshToken);
@@ -492,8 +599,16 @@ export async function rotateRefreshToken(refreshToken: string, deviceInfo?: stri
     .where(and(eq(refreshTokens.tokenHash, tokenHash), isNull(refreshTokens.deletedAt)))
     .limit(1);
 
-  if (!stored || stored.revokedAt || stored.expiresAt <= new Date()) {
-    throw new AppError(401, 'INVALID_REFRESH_TOKEN', 'Refresh token has been revoked or expired');
+  if (stored?.revokedAt) {
+    throw new AppError(
+      401,
+      'SESSION_REVOKED',
+      'You have been signed out because this account signed in on another device',
+    );
+  }
+
+  if (!stored || stored.expiresAt <= new Date()) {
+    throw new AppError(401, 'SESSION_EXPIRED', 'Your session has expired. Please sign in again.');
   }
 
   await db
