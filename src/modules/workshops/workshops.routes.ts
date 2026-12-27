@@ -9,6 +9,7 @@ import { paymentAuditLog, workshopRegistrations } from '../../db/schema.js';
 import { AppError } from '../../lib/errors.js';
 import { getPreferenceString } from '../config/config.service.js';
 import { sendTemplatedEmail } from '../mail/mail.service.js';
+import { phoneSchema } from '../../lib/phone.js';
 
 const WORKSHOP_CATALOG = {
   '3-hour-kurti-masterclass': {
@@ -311,7 +312,7 @@ export async function workshopsRoutes(app: FastifyInstance): Promise<void> {
             .trim()
             .email()
             .transform((v) => v.toLowerCase()),
-          whatsapp: z.string().trim().min(6).max(24),
+          whatsapp: phoneSchema,
           skillLevel: z.enum(['Beginner', 'Intermediate', 'Advanced']),
         }),
       },

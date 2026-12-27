@@ -1,5 +1,7 @@
 import { z } from 'zod';
 
+import { phoneSchema } from '../../lib/phone.js';
+
 export const registerBodySchema = z.object({
   email: z.string().trim().email().toLowerCase(),
   username: z
@@ -12,7 +14,7 @@ export const registerBodySchema = z.object({
   password: z.string().min(8, 'Password must be at least 8 characters').max(100),
   firstName: z.string().trim().min(1).max(80),
   lastName: z.string().trim().max(80).optional(),
-  phone: z.string().trim().min(7).max(20).optional(),
+  phone: phoneSchema.optional(),
 });
 
 export const loginBodySchema = z.object({

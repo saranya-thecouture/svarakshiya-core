@@ -90,6 +90,15 @@ jobs:
           DATABASE_URL: ${{ secrets.DATABASE_URL }}
         run: bun run db:recompute:course-progress
 
+      # Registration used to accept almost any string, so one number could be
+      # stored in several spellings and the unique index on users.phone saw them
+      # as different people. Idempotent; it reports and skips anything it cannot
+      # parse rather than guessing.
+      - name: Normalize Stored Phone Numbers
+        env:
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+        run: bun run db:normalize-phones
+
       - name: Upload built artifact & reload PM2 on VPS
         env:
           VPS_HOST: ${{ secrets.VPS_HOST }}

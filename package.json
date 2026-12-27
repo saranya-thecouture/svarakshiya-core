@@ -26,6 +26,7 @@
     "db:backfill:access-model": "tsx src/db/backfillAccessModel.ts",
     "db:verify:access-parity": "tsx src/db/verifyAccessParity.ts",
     "db:recompute:course-progress": "tsx src/db/recomputeCourseProgress.ts",
+    "db:normalize-phones": "tsx src/db/normalizePhones.ts",
     "db:studio": "drizzle-kit studio",
     "typecheck": "tsc --noEmit",
     "lint": "eslint .",
@@ -73,6 +74,7 @@
     "fastify-type-provider-zod": "^7.0.0",
     "google-auth-library": "^11.3.4",
     "jose": "^6.2.18",
+    "libphonenumber-js": "^1.13.19",
     "nodemailer": "^10.6.8",
     "pg": "^8.23.1",
     "zod": "^4.6.7"
