@@ -161,12 +161,19 @@ export async function authenticateToken(token: string): Promise<AuthUserContext>
       .where(and(eq(refreshTokens.id, payload.sid), isNull(refreshTokens.deletedAt)))
       .limit(1);
 
-    if (!sessionRow || sessionRow.revokedAt || sessionRow.expiresAt <= new Date()) {
+    if (sessionRow?.revokedAt) {
+      // Deliberately ended: another device signed in, or someone logged out.
       throw new AppError(
         401,
         'SESSION_REVOKED',
-        'You have been logged out because another device signed in',
+        'You have been signed out because this account signed in on another device',
       );
+    }
+
+    // Missing or past its date. A refresh token lives 7 days, so this is what
+    // anyone who has been away for a week hits, and it is not a revocation.
+    if (!sessionRow || sessionRow.expiresAt <= new Date()) {
+      throw new AppError(401, 'SESSION_EXPIRED', 'Your session has expired. Please sign in again.');
     }
   }
 

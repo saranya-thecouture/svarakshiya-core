@@ -584,7 +584,7 @@ export async function rotateRefreshToken(refreshToken: string, deviceInfo?: stri
   try {
     payload = await verifyRefreshToken(refreshToken);
   } catch {
-    throw new AppError(401, 'INVALID_REFRESH_TOKEN', 'Refresh token is invalid or expired');
+    throw new AppError(401, 'SESSION_EXPIRED', 'Your session has expired. Please sign in again.');
   }
 
   const tokenHash = hashToken(refreshToken);
@@ -599,8 +599,16 @@ export async function rotateRefreshToken(refreshToken: string, deviceInfo?: stri
     .where(and(eq(refreshTokens.tokenHash, tokenHash), isNull(refreshTokens.deletedAt)))
     .limit(1);
 
-  if (!stored || stored.revokedAt || stored.expiresAt <= new Date()) {
-    throw new AppError(401, 'INVALID_REFRESH_TOKEN', 'Refresh token has been revoked or expired');
+  if (stored?.revokedAt) {
+    throw new AppError(
+      401,
+      'SESSION_REVOKED',
+      'You have been signed out because this account signed in on another device',
+    );
+  }
+
+  if (!stored || stored.expiresAt <= new Date()) {
+    throw new AppError(401, 'SESSION_EXPIRED', 'Your session has expired. Please sign in again.');
   }
 
   await db
