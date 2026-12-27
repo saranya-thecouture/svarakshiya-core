@@ -1,14 +1,8 @@
 # SVARAKSHIYA — Database Design Blueprint (PostgreSQL + Drizzle ORM)
 
-> **Interactive ER Viewer:** Open [`er-diagram.html`](./er-diagram.html) in your browser to inspect all **21 tables** and click any table to highlight its relationships.
+> **Interactive ER Viewer:** Open [`er-diagram.html`](./er-diagram.html) in your browser to inspect all **39 tables** and click any table to highlight its relationships.
 
 ---
-
-> **Not yet in this document:** the access-model tables (`course_roles`,
-> `section_roles`, `channel_roles`, `programs`, `program_roles`,
-> `payment_orders`, `payment_ledger`) are specified in
-> [../ACCESS_MODEL_PLAN.md](../ACCESS_MODEL_PLAN.md) and should be folded in here
-> once that work finishes. The workshop tables are also missing.
 
 ## 0. Key ID & Identity Decisions
 
@@ -164,6 +158,11 @@ erDiagram
 
 ### 2C. Dynamic Community, RBAC Gates & Notifications
 
+> `channel_read_states` is **drawn but does not exist**. There is no per-channel unread
+> tracking anywhere: the only read state in the system is `notifications.is_read`, and
+> `conversation_participants.last_read_at` covers direct messages only. Left on the diagram
+> because it is still wanted, marked so it is not mistaken for shipped.
+
 ```mermaid
 erDiagram
     courses ||--o{ sections : "course space"
@@ -176,7 +175,251 @@ erDiagram
     posts ||--o{ likes : "liked"
     comments ||--o{ likes : "liked"
     users ||--o{ likes : "likes"
-    users ||--o{ channel_read_states : "unread cursor"
+    users ||--o{ channel_read_states : "unread cursor — PLANNED, not built"
     channels ||--o{ channel_read_states : "tracked"
     users ||--o{ notifications : "bell alerts"
+    channels ||--o{ channel_posts : "cross-posted into"
+    posts ||--o{ channel_posts : "appears in"
+    posts ||--o{ attachments : "files"
+    lessons ||--o{ attachments : "files"
+    users ||--o{ attachments : "uploaded"
+    policies ||--o{ channels : "posting rules"
+
+    channel_posts {
+        bigint id PK
+        bigint channel_id FK
+        bigint post_id FK
+        boolean is_pinned "pinning is per channel, not per post"
+    }
+    attachments {
+        bigint id PK
+        uuid public_id UK
+        text target_type "lesson | post | comment"
+        bigint target_id "no FK — target_type says which table"
+        text title
+        int position
+        text bucket
+        text object_key "path in the bucket; signed on demand"
+        text file_name
+        text mime_type
+        bigint size_bytes
+        bigint uploaded_by FK
+    }
+    policies {
+        bigint id PK
+        uuid public_id UK
+        text slug UK
+        text name
+        text description
+        text policy_type "what the config shape means"
+        jsonb config "rules read by canUserPostInChannel"
+    }
 ```
+
+> `attachments.target_id` is a polymorphic pointer with no foreign key, so nothing at the
+> database level stops a row outliving its target — see KNOWN_ISSUES 1.2.
+
+### 2D. Entitlements, Programs & Payments
+
+> The join tables below are what access-model Phase 3 reads **instead of** comparing
+> `courses.min_role_rank` to the user's highest rank. Rank still decides access until that
+> phase lands; these tables are populated and verified but not yet consulted. See
+> [../ACCESS_MODEL_PLAN.md](../ACCESS_MODEL_PLAN.md).
+
+```mermaid
+erDiagram
+    courses ||--o{ course_roles : "opened by"
+    sections ||--o{ section_roles : "opened by"
+    channels ||--o{ channel_roles : "opened by"
+    roles ||--o{ course_roles : "opens"
+    roles ||--o{ section_roles : "opens"
+    roles ||--o{ channel_roles : "opens"
+    programs ||--o{ program_roles : "grants on payment"
+    roles ||--o{ program_roles : "granted by"
+    programs ||--o{ payment_orders : "sold as"
+    users ||--o{ payment_orders : "bought by"
+    payment_orders ||--o{ payment_ledger : "money moved"
+    users ||--o{ payment_audit_log : "gateway calls"
+    workshop_registrations ||--o{ payment_audit_log : "gateway calls"
+
+    course_roles {
+        bigint id PK
+        bigint course_id FK
+        bigint role_id FK "holding this role opens the course"
+    }
+    section_roles {
+        bigint id PK
+        bigint section_id FK
+        bigint role_id FK
+    }
+    channel_roles {
+        bigint id PK
+        bigint channel_id FK
+        bigint role_id FK
+        text access "read | write — write is a separate row"
+    }
+    programs {
+        bigint id PK
+        uuid public_id UK
+        text slug UK
+        text title
+        text kind "what is being sold: course, bundle, workshop"
+        int price_paise
+        int mrp_paise "strike-through price, nullable"
+        text currency "INR"
+        int access_duration_days "null = no expiry"
+        boolean is_active
+        int sort_order
+        jsonb metadata
+    }
+    program_roles {
+        bigint id PK
+        bigint program_id FK
+        bigint role_id FK "granted when the order is fulfilled"
+        int duration_days "overrides the program default for this role"
+    }
+    payment_orders {
+        bigint id PK
+        uuid public_id UK
+        bigint program_id FK
+        bigint user_id FK "null until the buyer has an account"
+        text buyer_name
+        text buyer_email
+        text buyer_phone
+        int amount_paise
+        text currency
+        text gateway "razorpay"
+        text gateway_order_id
+        text gateway_payment_id
+        text status "pending | paid | failed | refunded"
+        text receipt
+        timestamptz paid_at
+        jsonb metadata
+    }
+    payment_ledger {
+        bigint id PK
+        uuid public_id UK
+        bigint order_id FK
+        bigint user_id FK
+        text entry_type "capture | refund | adjustment"
+        int amount_paise "signed; a refund is negative"
+        text gateway_payment_id
+        text gateway_refund_id
+        text note
+        timestamptz created_at "append-only; never updated"
+    }
+    payment_audit_log {
+        bigint id PK
+        uuid public_id UK
+        bigint user_id FK
+        bigint registration_id FK
+        text source "razor_payment"
+        text action "create_order | verify | webhook | mark_failed"
+        text razorpay_order_id
+        text razorpay_payment_id
+        int http_status
+        jsonb request_json
+        jsonb response_json
+        timestamptz created_at
+    }
+    workshop_registrations {
+        bigint id PK
+        uuid public_id UK
+        text program
+        text program_title
+        text full_name
+        text email
+        text whatsapp
+        text skill_level
+        int amount_inr
+        text razorpay_order_id
+        text razorpay_payment_id
+        text status "pending | paid | failed"
+        text pass_id
+        text failure_reason
+        timestamptz paid_at
+    }
+```
+
+> `workshop_registrations` predates `payment_orders` and still carries its own buyer and
+> gateway columns. Phase 4 bridges it onto `payment_orders` + `payment_ledger` so there is one
+> record of money taken, rather than two shapes to reconcile.
+
+### 2E. Direct Messaging
+
+```mermaid
+erDiagram
+    conversations ||--o{ conversation_participants : "who is in it"
+    conversations ||--o{ messages : "contains"
+    users ||--o{ conversation_participants : "member of"
+    users ||--o{ messages : "sent"
+    courses ||--o{ conversations : "course-scoped thread"
+
+    conversations {
+        bigint id PK
+        uuid public_id UK
+        text kind "direct | later group, support"
+        text title "null for direct"
+        bigint course_id FK "null unless scoped to a course"
+        timestamptz last_message_at "denormalised for inbox ordering"
+        text last_message_preview "denormalised for the inbox list"
+    }
+    conversation_participants {
+        bigint id PK
+        bigint conversation_id FK
+        bigint user_id FK
+        text role "member | owner"
+        timestamptz last_read_at "drives the unread badge"
+    }
+    messages {
+        bigint id PK
+        uuid public_id UK
+        bigint conversation_id FK
+        bigint sender_id FK
+        text body
+    }
+```
+
+### 2F. Platform Config & Mail
+
+```mermaid
+erDiagram
+    users ||--o{ feature_flags : "last changed by"
+    users ||--o{ app_preferences : "last changed by"
+    users ||--o{ templates : "last changed by"
+
+    feature_flags {
+        bigint id PK
+        text key UK "e.g. signup_otp_required"
+        text value "stored as text, read through value_type"
+        text value_type "boolean | string | number | json"
+        text description
+        bigint updated_by FK
+    }
+    app_preferences {
+        bigint id PK
+        uuid public_id UK
+        text key UK "e.g. email_from_address"
+        text value
+        text value_type "string | number | boolean | json | template_key"
+        text description
+        bigint updated_by FK
+    }
+    templates {
+        bigint id PK
+        text key UK "e.g. signup_verification_code"
+        text name
+        text channel "email | sms | whatsapp"
+        text subject "null for sms"
+        text body_html
+        text body_text
+        text external_template_id "provider-side id, where one exists"
+        jsonb variables "names the body expects"
+        boolean is_active
+        bigint updated_by FK
+    }
+```
+
+> Both config tables are seeded with `onConflictDoNothing`, so a deploy never overwrites a
+> value set by hand. The flip side: changing a seeded default in code has **no effect** on an
+> environment where the key already exists — it has to be updated there directly.
