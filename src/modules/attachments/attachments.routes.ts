@@ -17,7 +17,7 @@ import {
   sections,
 } from '../../db/schema.js';
 import { AppError } from '../../lib/errors.js';
-import { requireAuth } from '../../lib/rbac.js';
+import { canOpenContent, requireAuth } from '../../lib/rbac.js';
 import { s3Client } from '../../lib/s3.js';
 
 export async function attachmentsRoutes(app: FastifyInstance): Promise<void> {
@@ -67,7 +67,7 @@ export async function attachmentsRoutes(app: FastifyInstance): Promise<void> {
           .from(courses)
           .where(and(eq(courses.id, attachment.targetId), isNull(courses.deletedAt)))
           .limit(1);
-        if (courseRow && courseRow.minRoleRank > request.authUser.maxRank) {
+        if (courseRow && !canOpenContent(request.authUser, courseRow.minRoleRank)) {
           throw new AppError(403, 'FORBIDDEN', 'Your current tier cannot access this resource');
         }
       } else if (attachment.targetType === 'lesson' && attachment.targetId) {
@@ -78,7 +78,7 @@ export async function attachmentsRoutes(app: FastifyInstance): Promise<void> {
           .innerJoin(courses, eq(modules.courseId, courses.id))
           .where(and(eq(lessons.id, attachment.targetId), isNull(courses.deletedAt)))
           .limit(1);
-        if (courseRow && courseRow.minRoleRank > request.authUser.maxRank) {
+        if (courseRow && !canOpenContent(request.authUser, courseRow.minRoleRank)) {
           throw new AppError(403, 'FORBIDDEN', 'Your current tier cannot access this resource');
         }
       } else if (attachment.targetType === 'post' && attachment.targetId) {
