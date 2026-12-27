@@ -287,7 +287,73 @@ export const DEFAULT_WORKSHOP_CONFIRMED_HTML = `<!DOCTYPE html>
 </body>
 </html>`;
 
+export const DEFAULT_SIGNUP_OTP_HTML = `<!DOCTYPE html>
+<html lang="en" xmlns="http://www.w3.org/1999/xhtml">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Confirm your email</title>
+</head>
+<body style="margin:0;padding:0;background-color:#FAF5F0;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;color:#3D2530;">
+  <div style="display:none;max-height:0;overflow:hidden;font-size:1px;line-height:1px;color:#FAF5F0;">
+    Your confirmation code is {{code}}.
+  </div>
+  <table role="presentation" cellpadding="0" cellspacing="0" border="0" width="100%" style="background-color:#FAF5F0;">
+    <tr>
+      <td align="center" style="padding:36px 16px;">
+        <table role="presentation" cellpadding="0" cellspacing="0" border="0" width="600" style="width:600px;max-width:100%;background-color:#FFFFFF;border:1px solid #E5D5C0;border-radius:14px;overflow:hidden;border-collapse:separate;">
+          <tr>
+            <td align="center" style="background:linear-gradient(135deg,#4E122B 0%,#7B1C42 100%);background-color:#4E122B;padding:32px 28px;border-bottom:3px solid #C98A1E;">
+              <p style="margin:0 0 8px 0;font-size:11px;line-height:16px;font-weight:700;letter-spacing:1.6px;text-transform:uppercase;color:#F3C26B;">
+                ${BRAND_NAME_UPPER}
+              </p>
+              <h1 style="margin:0;font-size:22px;line-height:30px;font-weight:700;color:#FFFFFF;">
+                Confirm your email
+              </h1>
+            </td>
+          </tr>
+          <tr>
+            <td style="padding:32px 28px;background-color:#FFFFFF;">
+              <p style="margin:0 0 14px 0;font-size:15px;line-height:24px;color:#3D2530;">
+                Dear {{student_name}},
+              </p>
+              <p style="margin:0 0 22px 0;font-size:15px;line-height:24px;color:#3D2530;">
+                Enter this code to finish setting up your account.
+              </p>
+              <table role="presentation" cellpadding="0" cellspacing="0" border="0" width="100%">
+                <tr>
+                  <td align="center" style="padding:4px 0 22px 0;">
+                    <div style="display:inline-block;padding:16px 28px;border:1px solid #E5D5C0;border-radius:12px;background-color:#FAF5F0;font-size:30px;line-height:36px;font-weight:700;letter-spacing:8px;color:#4E122B;">
+                      {{code}}
+                    </div>
+                  </td>
+                </tr>
+              </table>
+              <p style="margin:0 0 14px 0;font-size:14px;line-height:22px;color:#6B5560;">
+                The code is good for {{minutes}} minutes. If it expires, ask for a new one from the signup page.
+              </p>
+              <p style="margin:0;font-size:14px;line-height:22px;color:#6B5560;">
+                If you did not try to create an account, you can ignore this email &mdash; nothing has been set up, and nobody can use the address without this code. Questions? Write to {{support_email}}.
+              </p>
+            </td>
+          </tr>
+        </table>
+      </td>
+    </tr>
+  </table>
+</body>
+</html>`;
+
 export const DEFAULT_TEMPLATE_SEEDS: DefaultTemplateSeed[] = [
+  {
+    key: 'email_signup_otp',
+    name: 'Signup Email Confirmation Code',
+    channel: 'email',
+    subject: `{{code}} is your ${BRAND_NAME} confirmation code`,
+    bodyHtml: DEFAULT_SIGNUP_OTP_HTML,
+    bodyText: `Dear {{student_name}},\n\nYour ${BRAND_NAME} confirmation code is {{code}}.\nIt is good for {{minutes}} minutes.\n\nIf you did not try to create an account, ignore this email.\n\nNeed help? Contact {{support_email}}`,
+    variables: ['student_name', 'code', 'minutes', 'support_email'],
+  },
   {
     key: 'email_registration_welcome',
     name: 'Registration Welcome Email',

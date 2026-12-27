@@ -33,6 +33,10 @@ export const users = pgTable(
     phone: text('phone'),
     passwordHash: text('password_hash'),
     isActive: boolean('is_active').default(true).notNull(),
+    // Null on every account that existed before signup OTP, which is why the
+    // login gate asks whether a verification row exists rather than reading
+    // this column on its own: nobody is locked out retroactively.
+    emailVerifiedAt: timestamp('email_verified_at', { withTimezone: true }),
     lastLoginAt: timestamp('last_login_at', { withTimezone: true }),
     ...timestamps,
   },
@@ -196,6 +200,36 @@ export const apiPermissions = pgTable(
     uniqueIndex('api_permissions_method_route_active_idx')
       .on(table.method, table.routePattern)
       .where(sql`${table.deletedAt} IS NULL`),
+  ],
+);
+
+/**
+ * One row per signup that was asked to confirm its email address.
+ *
+ * The row surviving after use is deliberate: its presence is what marks an
+ * account as having been created while signup OTP was on, so accounts made
+ * before the feature keep signing in untouched.
+ */
+export const emailVerifications = pgTable(
+  'email_verifications',
+  {
+    id: bigint('id', { mode: 'number' }).generatedAlwaysAsIdentity().primaryKey(),
+    publicId: uuid('public_id').defaultRandom().notNull().unique(),
+    userId: bigint('user_id', { mode: 'number' })
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    // The code itself is never stored: a leaked table cannot be replayed.
+    codeHash: text('code_hash').notNull(),
+    expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(),
+    consumedAt: timestamp('consumed_at', { withTimezone: true }),
+    attempts: integer('attempts').default(0).notNull(),
+    sendCount: integer('send_count').default(1).notNull(),
+    lastSentAt: timestamp('last_sent_at', { withTimezone: true }).defaultNow().notNull(),
+    ...timestamps,
+  },
+  (table) => [
+    index('email_verifications_user_idx').on(table.userId),
+    index('email_verifications_expires_idx').on(table.expiresAt),
   ],
 );
 

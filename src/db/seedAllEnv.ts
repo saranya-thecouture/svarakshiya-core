@@ -54,6 +54,18 @@ const ALL_ENV_PERMISSIONS = [
 const ALL_ENV_API_PERMISSIONS = [
   { method: 'GET', routePattern: '/health', isPublic: true, permissionKey: null },
   { method: 'POST', routePattern: '/api/v1/auth/register', isPublic: true, permissionKey: null },
+  {
+    method: 'POST',
+    routePattern: '/api/v1/auth/verify-email',
+    isPublic: true,
+    permissionKey: null,
+  },
+  {
+    method: 'POST',
+    routePattern: '/api/v1/auth/resend-verification',
+    isPublic: true,
+    permissionKey: null,
+  },
   { method: 'POST', routePattern: '/api/v1/auth/login', isPublic: true, permissionKey: null },
   { method: 'POST', routePattern: '/api/v1/auth/google', isPublic: true, permissionKey: null },
   { method: 'POST', routePattern: '/api/v1/auth/google/link', isPublic: true, permissionKey: null },
