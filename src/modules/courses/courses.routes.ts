@@ -1,6 +1,6 @@
 import { GetObjectCommand } from '@aws-sdk/client-s3';
 import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
-import { and, asc, eq, gt, gte, inArray, isNull, or } from 'drizzle-orm';
+import { and, asc, desc, eq, gt, gte, inArray, isNull, notExists, or, sql } from 'drizzle-orm';
 import type { FastifyInstance } from 'fastify';
 import type { ZodTypeProvider } from 'fastify-type-provider-zod';
 import { z } from 'zod';
@@ -15,6 +15,7 @@ import {
   lessons,
   modules,
   roles,
+  userProfiles,
   userRoles,
   users,
 } from '../../db/schema.js';
@@ -23,7 +24,12 @@ import {
   computeAggregateCoveragePercent,
   computeLessonCoveragePercent,
 } from './courses.progress.js';
-import { requireAuth } from '../../lib/rbac.js';
+import {
+  canOpenContent,
+  canViewCourseShell,
+  requireAuth,
+  requirePermission,
+} from '../../lib/rbac.js';
 import {
   getLessonPlayback,
   getLocalHlsManifest,
@@ -467,7 +473,7 @@ export async function coursesRoutes(app: FastifyInstance): Promise<void> {
         throw new AppError(401, 'UNAUTHORIZED', 'Authentication required');
       }
 
-      const { userId, maxRank } = request.authUser;
+      const { userId } = request.authUser;
       const { courseId } = request.params;
       const whereKey = UUID_RE.test(courseId)
         ? eq(courses.publicId, courseId)
@@ -483,7 +489,7 @@ export async function coursesRoutes(app: FastifyInstance): Promise<void> {
         throw new AppError(404, 'NOT_FOUND', 'Course not found');
       }
 
-      if (courseRow.minRoleRank > maxRank) {
+      if (!canViewCourseShell(request.authUser, courseRow.minRoleRank)) {
         throw new AppError(403, 'FORBIDDEN', 'Your current tier cannot access this course');
       }
 
@@ -702,6 +708,8 @@ export async function coursesRoutes(app: FastifyInstance): Promise<void> {
             lessonProgressPercent: z.number().int(),
             isCompleted: z.boolean(),
             progressPercent: z.number().int(),
+            /** False for staff, whose viewing is not recorded. */
+            recorded: z.boolean(),
           }),
         },
       },
@@ -711,7 +719,7 @@ export async function coursesRoutes(app: FastifyInstance): Promise<void> {
         throw new AppError(401, 'UNAUTHORIZED', 'Authentication required');
       }
 
-      const { userId, maxRank } = request.authUser;
+      const { userId, isStaff } = request.authUser;
       const { courseId, lessonId } = request.params;
       const whereKey = UUID_RE.test(courseId)
         ? eq(courses.publicId, courseId)
@@ -727,7 +735,7 @@ export async function coursesRoutes(app: FastifyInstance): Promise<void> {
         throw new AppError(404, 'NOT_FOUND', 'Course not found');
       }
 
-      if (courseRow.minRoleRank > maxRank) {
+      if (!canOpenContent(request.authUser, courseRow.minRoleRank)) {
         throw new AppError(403, 'FORBIDDEN', 'Your current tier cannot access this course');
       }
 
@@ -823,6 +831,24 @@ export async function coursesRoutes(app: FastifyInstance): Promise<void> {
               existing?.isCompleted || lessonCoveragePercent >= AUTO_COMPLETE_COVERAGE_PERCENT,
             );
       const completedAt = nextCompleted ? (existing?.completedAt ?? new Date()) : null;
+
+      if (isStaff) {
+        // Nothing is written for staff, so the figures below are what their
+        // view would have been, not a record of it.
+        return {
+          lessonId,
+          watchedSeconds: nextWatched,
+          lastPositionSeconds: nextLastPos,
+          lessonProgressPercent: computeLessonCoveragePercent(
+            nextWatched,
+            effectiveDuration,
+            nextCompleted,
+          ),
+          isCompleted: nextCompleted,
+          progressPercent: 0,
+          recorded: false,
+        };
+      }
 
       if (existing) {
         await db
@@ -929,6 +955,7 @@ export async function coursesRoutes(app: FastifyInstance): Promise<void> {
         ),
         isCompleted: nextCompleted,
         progressPercent,
+        recorded: true,
       };
     },
   );
@@ -959,7 +986,6 @@ export async function coursesRoutes(app: FastifyInstance): Promise<void> {
         throw new AppError(401, 'UNAUTHORIZED', 'Authentication required');
       }
 
-      const { maxRank } = request.authUser;
       const { courseId, lessonId } = request.params;
       const whereKey = UUID_RE.test(courseId)
         ? eq(courses.publicId, courseId)
@@ -975,7 +1001,7 @@ export async function coursesRoutes(app: FastifyInstance): Promise<void> {
         throw new AppError(404, 'NOT_FOUND', 'Course not found');
       }
 
-      if (courseRow.minRoleRank > maxRank) {
+      if (!canOpenContent(request.authUser, courseRow.minRoleRank)) {
         throw new AppError(403, 'FORBIDDEN', 'Your current tier cannot access this course');
       }
 
@@ -1290,6 +1316,229 @@ export async function coursesRoutes(app: FastifyInstance): Promise<void> {
       });
 
       return reply.type('application/vnd.apple.mpegurl').send(manifest);
+    },
+  );
+  typed.get(
+    '/:courseId/progress',
+    {
+      preHandler: [requireAuth, requirePermission('progress:read:all')],
+      schema: {
+        tags: ['Courses'],
+        summary: "List every learner's progress in a course, for moderation",
+        security: [{ bearerAuth: [] }],
+        params: z.object({ courseId: z.string().min(1) }),
+        response: {
+          200: z.object({
+            course: z.object({
+              id: z.string().uuid(),
+              title: z.string(),
+              lessonCount: z.number().int(),
+            }),
+            learners: z.array(
+              z.object({
+                userId: z.string().uuid(),
+                username: z.string(),
+                email: z.string(),
+                firstName: z.string().nullable(),
+                lastName: z.string().nullable(),
+                progressPercent: z.number().int(),
+                status: z.string(),
+                lessonsCompleted: z.number().int(),
+                lastActivityAt: z.string().nullable(),
+                currentLesson: z
+                  .object({
+                    id: z.string().uuid(),
+                    title: z.string(),
+                    moduleTitle: z.string(),
+                    percent: z.number().int(),
+                  })
+                  .nullable(),
+                lessons: z.array(
+                  z.object({
+                    id: z.string().uuid(),
+                    title: z.string(),
+                    moduleTitle: z.string(),
+                    percent: z.number().int(),
+                    isCompleted: z.boolean(),
+                    watchedSeconds: z.number().int(),
+                  }),
+                ),
+              }),
+            ),
+          }),
+        },
+      },
+    },
+    async (request) => {
+      const { courseId } = request.params;
+      const whereKey = UUID_RE.test(courseId)
+        ? eq(courses.publicId, courseId)
+        : eq(courses.slug, courseId);
+
+      const [courseRow] = await db
+        .select({ id: courses.id, publicId: courses.publicId, title: courses.title })
+        .from(courses)
+        .where(and(whereKey, isNull(courses.deletedAt)))
+        .limit(1);
+
+      if (!courseRow) {
+        throw new AppError(404, 'NOT_FOUND', 'Course not found');
+      }
+
+      // Every lesson of the course, in order, so a learner who has watched
+      // nothing still shows the full list rather than an empty one.
+      const courseLessons = await db
+        .select({
+          id: lessons.id,
+          publicId: lessons.publicId,
+          title: lessons.title,
+          durationSeconds: lessons.durationSeconds,
+          moduleTitle: modules.title,
+        })
+        .from(lessons)
+        .innerJoin(modules, eq(lessons.moduleId, modules.id))
+        .where(
+          and(
+            eq(modules.courseId, courseRow.id),
+            isNull(lessons.deletedAt),
+            isNull(modules.deletedAt),
+          ),
+        )
+        .orderBy(asc(modules.position), asc(lessons.position), asc(lessons.id));
+
+      const lessonIds = courseLessons.map((l) => l.id);
+
+      // Staff are excluded by role kind rather than by name, and their rows are
+      // left in place — someone who studied here before being given a staff
+      // role keeps that history, it simply stops being counted.
+      const enrolled = await db
+        .select({
+          userId: users.id,
+          publicId: users.publicId,
+          username: users.username,
+          email: users.email,
+          firstName: userProfiles.firstName,
+          lastName: userProfiles.lastName,
+          progressPercent: enrollments.progressPercent,
+          status: enrollments.status,
+        })
+        .from(enrollments)
+        .innerJoin(users, and(eq(users.id, enrollments.userId), isNull(users.deletedAt)))
+        .leftJoin(userProfiles, eq(userProfiles.userId, users.id))
+        .where(
+          and(
+            eq(enrollments.courseId, courseRow.id),
+            isNull(enrollments.deletedAt),
+            notExists(
+              db
+                .select({ one: sql`1` })
+                .from(userRoles)
+                .innerJoin(
+                  roles,
+                  and(
+                    eq(roles.id, userRoles.roleId),
+                    eq(roles.kind, 'staff'),
+                    isNull(roles.deletedAt),
+                  ),
+                )
+                .where(and(eq(userRoles.userId, users.id), isNull(userRoles.deletedAt))),
+            ),
+          ),
+        )
+        .orderBy(desc(enrollments.progressPercent), asc(users.username));
+
+      const userIds = enrolled.map((e) => e.userId);
+      const progressRows =
+        userIds.length > 0 && lessonIds.length > 0
+          ? await db
+              .select({
+                userId: lessonProgress.userId,
+                lessonId: lessonProgress.lessonId,
+                watchedSeconds: lessonProgress.watchedSeconds,
+                isCompleted: lessonProgress.isCompleted,
+                updatedAt: lessonProgress.updatedAt,
+              })
+              .from(lessonProgress)
+              .where(
+                and(
+                  inArray(lessonProgress.userId, userIds),
+                  inArray(lessonProgress.lessonId, lessonIds),
+                  isNull(lessonProgress.deletedAt),
+                ),
+              )
+          : [];
+
+      const byUser = new Map<number, Map<number, (typeof progressRows)[number]>>();
+      for (const row of progressRows) {
+        let perLesson = byUser.get(row.userId);
+        if (!perLesson) {
+          perLesson = new Map();
+          byUser.set(row.userId, perLesson);
+        }
+        perLesson.set(row.lessonId, row);
+      }
+
+      const learners = enrolled.map((e) => {
+        const perLesson = byUser.get(e.userId) ?? new Map();
+        let lessonsCompleted = 0;
+        let lastActivityAt: Date | null = null;
+
+        const lessonRows = courseLessons.map((l) => {
+          const p = perLesson.get(l.id);
+          const isCompleted = p?.isCompleted ?? false;
+          if (isCompleted) lessonsCompleted += 1;
+          if (p?.updatedAt && (!lastActivityAt || p.updatedAt > lastActivityAt)) {
+            lastActivityAt = p.updatedAt;
+          }
+          return {
+            id: l.publicId,
+            title: l.title,
+            moduleTitle: l.moduleTitle,
+            percent: computeLessonCoveragePercent(
+              p?.watchedSeconds ?? 0,
+              l.durationSeconds ?? 0,
+              isCompleted,
+            ),
+            isCompleted,
+            watchedSeconds: p?.watchedSeconds ?? 0,
+          };
+        });
+
+        // Where they are now: the first lesson not finished. Finished
+        // everything, and there is no current lesson rather than a misleading
+        // pointer at the last one.
+        const current = lessonRows.find((l) => !l.isCompleted) ?? null;
+
+        return {
+          userId: e.publicId,
+          username: e.username,
+          email: e.email,
+          firstName: e.firstName ?? null,
+          lastName: e.lastName ?? null,
+          progressPercent: e.progressPercent,
+          status: e.status,
+          lessonsCompleted,
+          lastActivityAt: lastActivityAt ? (lastActivityAt as Date).toISOString() : null,
+          currentLesson: current
+            ? {
+                id: current.id,
+                title: current.title,
+                moduleTitle: current.moduleTitle,
+                percent: current.percent,
+              }
+            : null,
+          lessons: lessonRows,
+        };
+      });
+
+      return {
+        course: {
+          id: courseRow.publicId,
+          title: courseRow.title,
+          lessonCount: courseLessons.length,
+        },
+        learners,
+      };
     },
   );
 }

@@ -13,14 +13,23 @@ import {
 import { AppError } from './errors.js';
 import { verifyAccessToken } from './jwt.js';
 
+/** How a role is used: staff authority, a paid tier, or one course. */
+export type RoleKind = 'staff' | 'tier' | 'course';
+
 export interface AuthUserContext {
   userId: number;
   publicId: string;
   username: string;
   email: string;
-  roles: { slug: string; name: string; rank: number }[];
+  roles: { slug: string; name: string; rank: number; kind: RoleKind }[];
   permissions: string[];
   maxRank: number;
+  /**
+   * True when any role held is a staff role. Staff are here to moderate, not to
+   * study, so their course progress is not recorded and premium content is not
+   * opened to them by rank.
+   */
+  isStaff: boolean;
 }
 
 declare module 'fastify' {
@@ -99,6 +108,7 @@ export async function getUserAuthContext(publicId: string): Promise<AuthUserCont
       slug: roles.slug,
       name: roles.name,
       rank: roles.rank,
+      kind: roles.kind,
     })
     .from(userRoles)
     .innerJoin(roles, and(eq(userRoles.roleId, roles.id), isNull(roles.deletedAt)))
@@ -137,7 +147,13 @@ export async function getUserAuthContext(publicId: string): Promise<AuthUserCont
     publicId: user.publicId,
     username: user.username,
     email: user.email,
-    roles: roleRows.map((r) => ({ slug: r.slug, name: r.name, rank: r.rank })),
+    roles: roleRows.map((r) => ({
+      slug: r.slug,
+      name: r.name,
+      rank: r.rank,
+      kind: r.kind as RoleKind,
+    })),
+    isStaff: roleRows.some((r) => r.kind === 'staff'),
     permissions: permRows.map((p) => p.key),
     maxRank,
   };
@@ -232,4 +248,45 @@ export async function apiPermissionGuard(
   if (rule.permissionKey && !user.permissions.includes(rule.permissionKey)) {
     throw new AppError(403, 'FORBIDDEN', `Access denied for ${request.method} ${routePattern}`);
   }
+}
+
+/**
+ * The rank that decides what content a person may open.
+ *
+ * Staff roles are left out on purpose. `support` sits at rank 60 and every
+ * course is 10..50, so counting it would hand every premium video to anyone
+ * brought in to moderate. Staff authority and course entitlement are different
+ * things that happened to share one number; this is where they stop sharing it.
+ *
+ * Progress and tier display still use `maxRank`, which is unchanged.
+ */
+export function contentRank(user: AuthUserContext): number {
+  return user.roles.reduce((max, r) => (r.kind === 'staff' ? max : Math.max(max, r.rank)), 0);
+}
+
+/**
+ * Whether this person may open content gated at `minRoleRank`.
+ *
+ * Admins pass by permission rather than by rank, so their access is something
+ * granted on purpose and visible in the permission list, not a side effect of
+ * holding the highest number. Support deliberately does not pass: it can see
+ * that a course exists and how learners are doing in it, and asks for the
+ * course role if it needs to watch the material.
+ */
+export function canOpenContent(user: AuthUserContext, minRoleRank: number): boolean {
+  if (user.permissions.includes('admin:access')) return true;
+  return minRoleRank <= contentRank(user);
+}
+
+/**
+ * Whether this person may see a course's description and outline, without
+ * being able to open its material.
+ *
+ * Moderation needs the shape of a course — what it covers, what the lessons
+ * are called — to make sense of a learner's progress through it. None of that
+ * is the material itself: video is served from a separately signed endpoint,
+ * and course files go through their own check, so neither opens here.
+ */
+export function canViewCourseShell(user: AuthUserContext, minRoleRank: number): boolean {
+  return canOpenContent(user, minRoleRank) || user.permissions.includes('progress:read:all');
 }

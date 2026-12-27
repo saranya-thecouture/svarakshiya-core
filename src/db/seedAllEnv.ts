@@ -48,6 +48,11 @@ const ALL_ENV_PERMISSIONS = [
     module: 'support',
     description: 'View and respond to learner support conversations',
   },
+  {
+    key: 'progress:read:all',
+    module: 'courses',
+    description: "View every learner's progress in a course",
+  },
   { key: 'admin:access', module: 'admin', description: 'Access admin management APIs' },
 ] as const;
 
@@ -90,6 +95,12 @@ const ALL_ENV_API_PERMISSIONS = [
     routePattern: '/api/v1/courses/:courseId',
     isPublic: false,
     permissionKey: 'courses:read',
+  },
+  {
+    method: 'GET',
+    routePattern: '/api/v1/courses/:courseId/progress',
+    isPublic: false,
+    permissionKey: 'progress:read:all',
   },
   {
     method: 'POST',
@@ -713,7 +724,7 @@ async function seedAllEnv(): Promise<void> {
 
   const supportRoleId = roleIdBySlug.get('support');
   if (supportRoleId) {
-    for (const key of [...learnerPerms, 'support:respond']) {
+    for (const key of [...learnerPerms, 'support:respond', 'progress:read:all']) {
       const permId = permIdByKey.get(key);
       if (!permId) continue;
       await db
