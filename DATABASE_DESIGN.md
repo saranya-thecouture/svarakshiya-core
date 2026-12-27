@@ -4,6 +4,12 @@
 
 ---
 
+> **Not yet in this document:** the access-model tables (`course_roles`,
+> `section_roles`, `channel_roles`, `programs`, `program_roles`,
+> `payment_orders`, `payment_ledger`) are specified in
+> [../ACCESS_MODEL_PLAN.md](../ACCESS_MODEL_PLAN.md) and should be folded in here
+> once that work finishes. The workshop tables are also missing.
+
 ## 0. Key ID & Identity Decisions
 
 - **Dual-Key Strategy (`bigint` PK + `uuid` `public_id`):**
@@ -39,6 +45,7 @@ erDiagram
     users ||--|| user_profiles : "profile"
     users ||--o{ oauth_accounts : "google/oauth"
     users ||--o{ refresh_tokens : "sessions"
+    users ||--o{ email_verifications : "signup confirmation"
     users ||--o{ user_roles : "assigned"
     roles ||--o{ user_roles : "held by"
     roles ||--o{ role_permissions : "grants"
@@ -52,8 +59,19 @@ erDiagram
         text email UK
         text phone UK
         boolean is_active
+        timestamptz email_verified_at "null until confirmed; set at creation for Google"
         timestamptz last_login_at
         timestamptz deleted_at
+    }
+    email_verifications {
+        bigint id PK
+        bigint user_id FK
+        text code_hash "bcrypt; the only copy under the production default"
+        text dev_code "plain code, non-production delivery only, else null"
+        timestamptz expires_at "10 minutes"
+        timestamptz consumed_at
+        int attempts "5 wrong guesses burns the code"
+        int send_count "5 sends max, 60s apart"
     }
     user_profiles {
         bigint user_id PK
@@ -97,6 +115,16 @@ erDiagram
         bigint permission_id PK
     }
 ```
+
+> **Signup confirmation.** A row here exists only for an account created while
+> `signup_otp_required` was on, and it is kept after use. Its presence — not
+> `email_verified_at` — is what distinguishes "created under confirmation and
+> not yet confirmed" from "existed before the feature", which is why turning the
+> flag on cannot lock out earlier accounts. Google sign-in never creates one.
+>
+> `dev_code` holds the code in plain text, and only where `NODE_ENV` resolves
+> delivery to something other than `email` (see `src/config/env.ts`). In
+> production it is always null and only the bcrypt hash is kept.
 
 ### 2B. LMS Core & Progress _(Assignments/Submissions Deferred)_
 
