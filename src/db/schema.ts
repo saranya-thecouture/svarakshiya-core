@@ -220,6 +220,12 @@ export const emailVerifications = pgTable(
       .references(() => users.id, { onDelete: 'cascade' }),
     // The code itself is never stored: a leaked table cannot be replayed.
     codeHash: text('code_hash').notNull(),
+    /**
+     * The code in plain text, written only when SIGNUP_OTP_DELIVERY is not
+     * 'email', so a shared test environment can read it back without a
+     * mailbox. Always null in production, where only the hash is kept.
+     */
+    devCode: text('dev_code'),
     expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(),
     consumedAt: timestamp('consumed_at', { withTimezone: true }),
     attempts: integer('attempts').default(0).notNull(),

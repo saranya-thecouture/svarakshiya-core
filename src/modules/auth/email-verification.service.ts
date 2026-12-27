@@ -3,6 +3,7 @@ import bcrypt from 'bcryptjs';
 import { and, desc, eq, isNull } from 'drizzle-orm';
 import { db } from '../../db/index.js';
 import { emailVerifications, users } from '../../db/schema.js';
+import { env } from '../../config/env.js';
 import { AppError } from '../../lib/errors.js';
 import { getPreferenceString, isFeatureEnabled } from '../config/config.service.js';
 import { sendTemplatedEmail } from '../mail/mail.service.js';
@@ -37,10 +38,23 @@ export async function isSignupOtpRequired(): Promise<boolean> {
 
 /** Six digits, uniformly drawn — Math.random is not acceptable for this. */
 function generateCode(): string {
+  if (env.SIGNUP_OTP_DELIVERY === 'static') {
+    // env.ts refuses to boot in this mode unless the code is set and we are on
+    // a developer's machine, so by here it is present and allowed.
+    return env.SIGNUP_OTP_STATIC_CODE as string;
+  }
   return crypto
     .randomInt(0, 10 ** CODE_LENGTH)
     .toString()
     .padStart(CODE_LENGTH, '0');
+}
+
+/**
+ * The plain code to keep on the row, or null to keep only the hash.
+ * Readable codes are for environments with no mailbox to check.
+ */
+function devCodeFor(code: string): string | null {
+  return env.SIGNUP_OTP_DELIVERY === 'email' ? null : code;
 }
 
 async function sendCodeEmail(params: {
@@ -83,6 +97,7 @@ export async function issueVerificationCode(params: {
   await db.insert(emailVerifications).values({
     userId: params.userId,
     codeHash,
+    devCode: devCodeFor(code),
     expiresAt,
   });
 
@@ -215,6 +230,7 @@ export async function resendVerificationCode(params: {
     .update(emailVerifications)
     .set({
       codeHash,
+      devCode: devCodeFor(code),
       expiresAt,
       attempts: 0,
       sendCount: pending.sendCount + 1,

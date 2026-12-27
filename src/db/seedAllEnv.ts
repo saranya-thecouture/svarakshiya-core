@@ -806,7 +806,7 @@ async function seedAllEnv(): Promise<void> {
     },
     {
       key: 'signup_otp_required',
-      value: 'false',
+      value: process.env.NODE_ENV === 'production' ? 'false' : 'true',
       valueType: 'boolean' as const,
       description: 'Require email OTP confirmation before activating new signups',
     },
