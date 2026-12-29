@@ -14,7 +14,7 @@
   - Status transitions (e.g., `enrollments.status` moving to `EXPIRED` or `REJECTED`) automatically stamp `updated_at`.
   - Unique constraints on soft-deletable columns (`users.email`, `users.username`, `courses.slug`, `channels.slug`, etc.) use PostgreSQL **partial unique indexes** (`WHERE deleted_at IS NULL`) so deleted records don't block re-creation.
 - **Identity, Profiles & Google OAuth:**
-  - `users` stays lean for auth & access control: `username`, `email`, `phone`, nullable `password_hash` (for OAuth-only accounts), `is_active` (admin ban/suspend), `last_login_at`, and `deleted_at`.
+  - `users` stays lean for auth & access control: `username`, `email`, `phone`, nullable `password_hash` (for OAuth-only accounts), `is_active` (admin ban/suspend), `last_login_at`, `failed_login_attempts` / `locked_until` (temporary brute-force lockout, deliberately separate from `is_active` so a failed-login storm cannot permanently suspend an account), and `deleted_at`.
   - `user_profiles` (1-to-1 with `users`) holds community/display details: `first_name`, `last_name`, `avatar_url`, `headline`, `bio`, `location`, `social_links` (`jsonb`), and `is_public`.
   - `oauth_accounts` maps `(provider, provider_account_id) -> user_id`, supporting **both** direct Google OAuth signup and safe late-linking (requiring existing password confirmation once before linking).
 
@@ -55,6 +55,8 @@ erDiagram
         boolean is_active
         timestamptz email_verified_at "null until confirmed; set at creation for Google"
         timestamptz last_login_at
+        int failed_login_attempts "reset by a correct password"
+        timestamptz locked_until "temporary lockout; never is_active"
         timestamptz deleted_at
     }
     auth_verifications {
