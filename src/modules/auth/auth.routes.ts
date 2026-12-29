@@ -38,6 +38,8 @@ export async function authRoutes(app: FastifyInstance): Promise<void> {
   typed.post(
     '/register',
     {
+      // account spam from one address
+      config: { rateLimit: { max: 5, timeWindow: '1 minute' } },
       schema: {
         tags: ['Auth'],
         summary: 'Register a new user with email, username, password, and profile',
@@ -56,6 +58,8 @@ export async function authRoutes(app: FastifyInstance): Promise<void> {
   typed.post(
     '/verify-email',
     {
+      // guessing a 6-digit code — the per-code counter is the real gate
+      config: { rateLimit: { max: 10, timeWindow: '1 minute' } },
       schema: {
         tags: ['Auth'],
         summary: 'Confirm a signup with the 6-digit code emailed to the address',
@@ -77,6 +81,8 @@ export async function authRoutes(app: FastifyInstance): Promise<void> {
   typed.post(
     '/resend-verification',
     {
+      // each one costs an email; the service also enforces 60s between sends
+      config: { rateLimit: { max: 3, timeWindow: '1 minute' } },
       schema: {
         tags: ['Auth'],
         summary: 'Send the signup confirmation code again',
@@ -95,6 +101,8 @@ export async function authRoutes(app: FastifyInstance): Promise<void> {
   typed.post(
     '/login',
     {
+      // password guessing from one address; the per-account lock covers distributed attempts
+      config: { rateLimit: { max: 10, timeWindow: '1 minute' } },
       schema: {
         tags: ['Auth'],
         summary: 'Sign in with email or username and password',
@@ -114,6 +122,8 @@ export async function authRoutes(app: FastifyInstance): Promise<void> {
   typed.post(
     '/google',
     {
+      // token replay
+      config: { rateLimit: { max: 10, timeWindow: '1 minute' } },
       schema: {
         tags: ['Auth'],
         summary: 'Sign in or register directly with Google ID token',
@@ -152,6 +162,8 @@ export async function authRoutes(app: FastifyInstance): Promise<void> {
   typed.post(
     '/refresh',
     {
+      // not an attack surface; a ceiling on a looping client
+      config: { rateLimit: { max: 30, timeWindow: '1 minute' } },
       schema: {
         tags: ['Auth'],
         summary: 'Rotate refresh token and issue a new access/refresh token pair',

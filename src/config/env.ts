@@ -42,6 +42,20 @@ const envSchema = z.object({
   RAZORPAY_WEBHOOK_SECRET: z.string().optional(),
   WORKSHOP_WHATSAPP_URL: z.string().optional(),
   /**
+   * Who is allowed to tell us the client's IP via X-Forwarded-For.
+   *
+   * Rate limiting is per IP, so this is load-bearing: with no proxy trusted,
+   * every request behind nginx reports the proxy's own address and the whole
+   * internet shares one bucket — the first attacker locks everyone out. Trust
+   * it too widely and a client can forge the header and get a bucket each.
+   *
+   * "loopback" is right for this deployment: nginx runs on the same box, so
+   * only a request arriving from 127.0.0.1 may claim an IP on someone's
+   * behalf. Takes any proxy-addr value ("false", a CIDR, a comma-separated
+   * list) if that ever changes.
+   */
+  TRUST_PROXY: z.string().default('loopback'),
+  /**
    * How a signup confirmation code reaches the person. The flow itself is the
    * same everywhere, so it is exercised in every environment rather than only
    * in production.
