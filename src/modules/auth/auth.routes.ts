@@ -38,8 +38,10 @@ export async function authRoutes(app: FastifyInstance): Promise<void> {
   typed.post(
     '/register',
     {
-      // account spam from one address
-      config: { rateLimit: { max: 5, timeWindow: '1 minute' } },
+      // account spam from one address. Not lower: a cohort enrolling together
+      // in one classroom shares an IP, and signup is also gated by the unique
+      // email and, when the flag is on, by confirmation.
+      config: { rateLimit: { max: 20, timeWindow: '1 minute' } },
       schema: {
         tags: ['Auth'],
         summary: 'Register a new user with email, username, password, and profile',
@@ -58,8 +60,9 @@ export async function authRoutes(app: FastifyInstance): Promise<void> {
   typed.post(
     '/verify-email',
     {
-      // guessing a 6-digit code — the per-code counter is the real gate
-      config: { rateLimit: { max: 10, timeWindow: '1 minute' } },
+      // guessing a 6-digit code — the per-code counter (5 attempts, then the
+      // code is burnt) is the real gate, and it is per code rather than per IP
+      config: { rateLimit: { max: 30, timeWindow: '1 minute' } },
       schema: {
         tags: ['Auth'],
         summary: 'Confirm a signup with the 6-digit code emailed to the address',
@@ -81,8 +84,9 @@ export async function authRoutes(app: FastifyInstance): Promise<void> {
   typed.post(
     '/resend-verification',
     {
-      // each one costs an email; the service also enforces 60s between sends
-      config: { rateLimit: { max: 3, timeWindow: '1 minute' } },
+      // each one costs an email, but the per-account throttle (60s apart, 5
+      // sends) already caps what any one person can spend
+      config: { rateLimit: { max: 10, timeWindow: '1 minute' } },
       schema: {
         tags: ['Auth'],
         summary: 'Send the signup confirmation code again',
@@ -101,8 +105,10 @@ export async function authRoutes(app: FastifyInstance): Promise<void> {
   typed.post(
     '/login',
     {
-      // password guessing from one address; the per-account lock covers distributed attempts
-      config: { rateLimit: { max: 10, timeWindow: '1 minute' } },
+      // password guessing from one address. The per-account lock (5 attempts)
+      // is the real brute-force defence and is IP-independent, so this can stay
+      // loose enough that a class signing in together is never turned away.
+      config: { rateLimit: { max: 30, timeWindow: '1 minute' } },
       schema: {
         tags: ['Auth'],
         summary: 'Sign in with email or username and password',
@@ -122,8 +128,9 @@ export async function authRoutes(app: FastifyInstance): Promise<void> {
   typed.post(
     '/google',
     {
-      // token replay
-      config: { rateLimit: { max: 10, timeWindow: '1 minute' } },
+      // token replay. Google verifies the token itself, so this is only a
+      // ceiling on a misbehaving client.
+      config: { rateLimit: { max: 30, timeWindow: '1 minute' } },
       schema: {
         tags: ['Auth'],
         summary: 'Sign in or register directly with Google ID token',
@@ -162,8 +169,10 @@ export async function authRoutes(app: FastifyInstance): Promise<void> {
   typed.post(
     '/refresh',
     {
-      // not an attack surface; a ceiling on a looping client
-      config: { rateLimit: { max: 30, timeWindow: '1 minute' } },
+      // not an attack surface; a ceiling on a looping client. Every signed-in
+      // tab refreshes on a timer and on focus, so a shared address sees a lot
+      // of this from people doing nothing wrong.
+      config: { rateLimit: { max: 120, timeWindow: '1 minute' } },
       schema: {
         tags: ['Auth'],
         summary: 'Rotate refresh token and issue a new access/refresh token pair',

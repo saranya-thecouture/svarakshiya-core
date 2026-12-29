@@ -109,7 +109,13 @@ export async function buildApp(): Promise<FastifyInstance> {
    */
   await app.register(rateLimit, {
     global: true,
-    max: 300,
+    // Per IP, and a whole cohort can share one: college wifi, an office, or
+    // any Indian mobile carrier doing CGNAT. 300/min is roughly ten page
+    // loads for thirty learners behind one address, so it would throttle a
+    // classroom long before it inconvenienced an attacker. This is a flood
+    // ceiling, not the abuse defence — the auth routes and the per-account
+    // lockout do that work.
+    max: 1200,
     timeWindow: '1 minute',
     // Health checks come from the box itself and must never be throttled.
     allowList: (request) => request.url === '/health',
