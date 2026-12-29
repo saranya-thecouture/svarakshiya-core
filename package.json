@@ -64,6 +64,7 @@
     "@aws-sdk/s3-request-presigner": "^3.1185.0",
     "@fastify/cors": "^11.4.3",
     "@fastify/helmet": "^13.2.0",
+    "@fastify/rate-limit": "^11.3.1",
     "@fastify/swagger": "^9.9.5",
     "@fastify/swagger-ui": "^6.1.5",
     "@fastify/websocket": "^11.3.8",

@@ -27,6 +27,7 @@ import {
   issueVerificationCode,
   resendVerificationCode,
 } from './verification.service.js';
+import { assertNotLocked, clearFailedLogins, recordFailedLogin } from './lockout.service.js';
 import type {
   AvatarUploadBody,
   GoogleAuthBody,
@@ -103,7 +104,7 @@ async function issueSessionTokens(
       const idsToRevoke = activeSessions.slice(0, excessCount).map((s) => s.id);
       await db
         .update(refreshTokens)
-        .set({ revokedAt: now })
+        .set({ revokedAt: now, revokedReason: 'device_limit' })
         .where(inArray(refreshTokens.id, idsToRevoke));
     }
   }
@@ -336,6 +337,8 @@ export async function loginWithPassword(input: LoginBody) {
       publicId: users.publicId,
       passwordHash: users.passwordHash,
       isActive: users.isActive,
+      failedLoginAttempts: users.failedLoginAttempts,
+      lockedUntil: users.lockedUntil,
     })
     .from(users)
     .where(
@@ -351,13 +354,22 @@ export async function loginWithPassword(input: LoginBody) {
     throw new AppError(403, 'ACCOUNT_SUSPENDED', 'Your account has been suspended');
   }
 
+  // Before the bcrypt compare, which is the point: a locked account costs an
+  // attacker a database read rather than a hash.
+  assertNotLocked(user.lockedUntil);
+
   const isMatch = await bcrypt.compare(input.password, user.passwordHash);
   if (!isMatch) {
+    await recordFailedLogin(user.id, user.failedLoginAttempts);
     throw new AppError(401, 'INVALID_CREDENTIALS', 'Invalid email/username or password');
   }
 
   // Only accounts created while signup OTP was on can be awaiting it, so this
   // cannot shut out anyone who registered before the feature existed.
+  // Cleared on a correct password even if a later gate rejects the sign-in:
+  // whoever typed it is not the attacker this counter exists to slow down.
+  await clearFailedLogins(user.id, user.failedLoginAttempts);
+
   if (await isAwaitingVerification(user.id)) {
     throw new AppError(
       403,
@@ -579,6 +591,56 @@ export async function linkGoogleAccount(input: GoogleLinkBody) {
   return issueSessionTokens(user.id, user.publicId, input.deviceInfo);
 }
 
+/**
+ * How long after a rotation a replay of the old token is still treated as a
+ * race rather than a theft.
+ *
+ * Two tabs can both decide to refresh in the same instant: one rotates, the
+ * other is already in flight with the token that just died. That is normal,
+ * and the client handles it by re-reading the session the winner wrote. Only
+ * a replay well after the rotation means two parties genuinely hold the same
+ * token.
+ */
+const REPLAY_GRACE_MS = 30_000;
+
+/**
+ * Decides whether a replayed refresh token is a stolen one, and if so ends
+ * every session that account has.
+ *
+ * The reason the token was revoked is what makes this safe. With a one-device
+ * cap, a phone signing in kicks the laptop; the laptop then refreshes with a
+ * token that is revoked but perfectly innocent. Treating that as theft would
+ * sign the person out of the phone they are holding. Only 'rotated' tokens
+ * can indicate a leak, because only those were replaced while still in use.
+ */
+async function handleRevokedTokenReplay(
+  tokenId: number,
+  userId: number,
+  revokedAt: Date,
+  revokedReason: string | null,
+): Promise<void> {
+  if (revokedReason !== 'rotated') return;
+  if (Date.now() - revokedAt.getTime() < REPLAY_GRACE_MS) return;
+
+  const now = new Date();
+  await db
+    .update(refreshTokens)
+    .set({ revokedAt: now, revokedReason: 'reuse_detected' })
+    .where(
+      and(
+        eq(refreshTokens.userId, userId),
+        isNull(refreshTokens.revokedAt),
+        isNull(refreshTokens.deletedAt),
+      ),
+    );
+
+  // Mark the replayed token too, so the log shows which one was presented.
+  await db
+    .update(refreshTokens)
+    .set({ revokedReason: 'reuse_detected' })
+    .where(eq(refreshTokens.id, tokenId));
+}
+
 export async function rotateRefreshToken(refreshToken: string, deviceInfo?: string) {
   let payload;
   try {
@@ -593,6 +655,7 @@ export async function rotateRefreshToken(refreshToken: string, deviceInfo?: stri
       id: refreshTokens.id,
       userId: refreshTokens.userId,
       revokedAt: refreshTokens.revokedAt,
+      revokedReason: refreshTokens.revokedReason,
       expiresAt: refreshTokens.expiresAt,
     })
     .from(refreshTokens)
@@ -600,6 +663,12 @@ export async function rotateRefreshToken(refreshToken: string, deviceInfo?: stri
     .limit(1);
 
   if (stored?.revokedAt) {
+    await handleRevokedTokenReplay(
+      stored.id,
+      stored.userId,
+      stored.revokedAt,
+      stored.revokedReason,
+    );
     throw new AppError(
       401,
       'SESSION_REVOKED',
@@ -613,7 +682,7 @@ export async function rotateRefreshToken(refreshToken: string, deviceInfo?: stri
 
   await db
     .update(refreshTokens)
-    .set({ revokedAt: new Date() })
+    .set({ revokedAt: new Date(), revokedReason: 'rotated' })
     .where(eq(refreshTokens.id, stored.id));
 
   return issueSessionTokens(stored.userId, payload.sub, deviceInfo, false);
@@ -623,7 +692,7 @@ export async function revokeRefreshToken(refreshToken: string): Promise<void> {
   const tokenHash = hashToken(refreshToken);
   await db
     .update(refreshTokens)
-    .set({ revokedAt: new Date() })
+    .set({ revokedAt: new Date(), revokedReason: 'logout' })
     .where(and(eq(refreshTokens.tokenHash, tokenHash), isNull(refreshTokens.revokedAt)));
 }
 

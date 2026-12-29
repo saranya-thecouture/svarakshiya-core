@@ -38,6 +38,20 @@ export const users = pgTable(
     // this column on its own: nobody is locked out retroactively.
     emailVerifiedAt: timestamp('email_verified_at', { withTimezone: true }),
     lastLoginAt: timestamp('last_login_at', { withTimezone: true }),
+    /**
+     * Consecutive failed password attempts; reset to 0 on any success.
+     * Drives the lockout window below.
+     */
+    failedLoginAttempts: integer('failed_login_attempts').default(0).notNull(),
+    /**
+     * Locked until this moment, then automatically free again.
+     *
+     * Deliberately NOT is_active: a permanent flag flipped by failed logins
+     * means anyone who knows an address can suspend that account for good,
+     * which turns the defence into the attack. is_active stays a manual
+     * decision by staff.
+     */
+    lockedUntil: timestamp('locked_until', { withTimezone: true }),
     ...timestamps,
   },
   (table) => [
@@ -280,6 +294,19 @@ export const refreshTokens = pgTable(
     deviceInfo: text('device_info'),
     expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(),
     revokedAt: timestamp('revoked_at', { withTimezone: true }),
+    /**
+     * Why it was revoked, which is what makes reuse detection safe to act on.
+     *
+     * Replaying a token revoked by 'rotated' means two parties hold the same
+     * token — the signal that one was stolen. Replaying one revoked by
+     * 'device_limit' or 'logout' is just a device that was signed out and has
+     * not noticed. Without this column the two are indistinguishable, and
+     * revoking every session on the second case would log people out of the
+     * device they are actually using.
+     */
+    revokedReason: text('revoked_reason').$type<
+      'rotated' | 'device_limit' | 'logout' | 'reuse_detected'
+    >(),
     ...timestamps,
   },
   (table) => [index('refresh_tokens_user_id_idx').on(table.userId)],

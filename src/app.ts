@@ -1,4 +1,5 @@
 import cors from '@fastify/cors';
+import rateLimit from '@fastify/rate-limit';
 import helmet from '@fastify/helmet';
 import swagger from '@fastify/swagger';
 import { sql } from 'drizzle-orm';
@@ -31,6 +32,10 @@ export async function buildApp(): Promise<FastifyInstance> {
     logger: {
       level: env.NODE_ENV === 'production' ? 'info' : 'debug',
     },
+    // Without this every request behind nginx reports 127.0.0.1, so per-IP
+    // rate limiting would put the whole internet in one bucket. See
+    // TRUST_PROXY in config/env.ts for why it is not simply `true`.
+    trustProxy: env.TRUST_PROXY === 'false' ? false : env.TRUST_PROXY,
   });
 
   app.setValidatorCompiler(validatorCompiler);
@@ -92,6 +97,35 @@ export async function buildApp(): Promise<FastifyInstance> {
   });
 
   await app.register(helmet);
+
+  /**
+   * A ceiling on every route, with far tighter per-route limits on the auth
+   * endpoints (see auth.routes.ts). This one is deliberately loose: it is a
+   * backstop against a runaway client, not the brute-force defence.
+   *
+   * The store is in-memory, so the count is per process. That is accurate
+   * today — one PM2 process per environment — but a second instance would
+   * double every limit. Move to a shared store before scaling out.
+   */
+  await app.register(rateLimit, {
+    global: true,
+    // Per IP, and a whole cohort can share one: college wifi, an office, or
+    // any Indian mobile carrier doing CGNAT. 300/min is roughly ten page
+    // loads for thirty learners behind one address, so it would throttle a
+    // classroom long before it inconvenienced an attacker. This is a flood
+    // ceiling, not the abuse defence — the auth routes and the per-account
+    // lockout do that work.
+    max: 1200,
+    timeWindow: '1 minute',
+    // Health checks come from the box itself and must never be throttled.
+    allowList: (request) => request.url === '/health',
+    errorResponseBuilder: (_request, context) => {
+      const seconds = Math.ceil(context.ttl / 1000);
+      return new AppError(429, 'RATE_LIMITED', `Too many requests. Try again in ${seconds}s.`, {
+        retryAfterSeconds: seconds,
+      });
+    },
+  });
 
   await app.register(swagger, {
     openapi: {
