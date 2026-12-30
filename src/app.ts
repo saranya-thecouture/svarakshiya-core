@@ -25,7 +25,11 @@ import { configRoutes } from './modules/config/config.routes.js';
 import { coursesRoutes } from './modules/courses/courses.routes.js';
 import { messagesRoutes } from './modules/messages/messages.routes.js';
 import { notificationsRoutes } from './modules/notifications/notifications.routes.js';
-import { adminWorkshopsRoutes, workshopsRoutes } from './modules/workshops/workshops.routes.js';
+import {
+  adminWorkshopsRoutes,
+  programInterestRoutes,
+  workshopsRoutes,
+} from './modules/workshops/workshops.routes.js';
 
 export async function buildApp(): Promise<FastifyInstance> {
   const app = Fastify({
@@ -203,6 +207,7 @@ export async function buildApp(): Promise<FastifyInstance> {
   await app.register(adminRoutes, { prefix: '/api/v1/admin' });
   await app.register(adminConfigRoutes, { prefix: '/api/v1/admin' });
   await app.register(workshopsRoutes, { prefix: '/api/v1/public/workshops' });
+  await app.register(programInterestRoutes, { prefix: '/api/v1/public/workshops' });
   await app.register(adminWorkshopsRoutes, { prefix: '/api/v1/admin/workshops' });
 
   return app;
