@@ -120,6 +120,13 @@
       "when": 1798527867990,
       "tag": "0016_auth_abuse_protection",
       "breakpoints": true
+    },
+    {
+      "idx": 17,
+      "version": "7",
+      "when": 1798653504684,
+      "tag": "0017_program_interests",
+      "breakpoints": true
     }
   ]
 }

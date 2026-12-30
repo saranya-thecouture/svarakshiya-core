@@ -5,7 +5,12 @@ import type { ZodTypeProvider } from 'fastify-type-provider-zod';
 import { z } from 'zod';
 import { env } from '../../config/env.js';
 import { db } from '../../db/index.js';
-import { paymentAuditLog, workshopRegistrations } from '../../db/schema.js';
+import {
+  programInterests,
+  users,
+  workshopRegistrations,
+  paymentAuditLog,
+} from '../../db/schema.js';
 import { AppError } from '../../lib/errors.js';
 import { getPreferenceString } from '../config/config.service.js';
 import { sendTemplatedEmail } from '../mail/mail.service.js';
@@ -641,6 +646,97 @@ export async function workshopsRoutes(app: FastifyInstance): Promise<void> {
   });
 }
 
+/**
+ * Somebody asking to be told about a future session, rather than buying a seat
+ * in one that is already scheduled. No payment, no account: see the note on
+ * `programInterests` in the schema for why this must not mint a user.
+ */
+export async function programInterestRoutes(app: FastifyInstance): Promise<void> {
+  const typed = app.withTypeProvider<ZodTypeProvider>();
+
+  typed.post(
+    '/interest',
+    {
+      // Public and unauthenticated, so it needs its own ceiling. Generous
+      // enough that a classroom behind one address is never turned away —
+      // every limit here is per IP and a whole cohort can share one.
+      config: { rateLimit: { max: 15, timeWindow: '1 minute' } },
+      schema: {
+        tags: ['Workshops'],
+        summary: 'Register interest in a future session of a programme',
+        body: z.object({
+          program: z.enum(['3-hour-kurti-masterclass', '2-day-blouse-masterclass']),
+          fullName: z.string().trim().min(2).max(120),
+          email: z
+            .string()
+            .trim()
+            .email()
+            .transform((v) => v.toLowerCase()),
+          whatsapp: phoneSchema,
+          skillLevel: z.enum(['Beginner', 'Intermediate', 'Advanced']).optional(),
+          source: z.string().trim().max(120).optional(),
+        }),
+      },
+    },
+    async (request) => {
+      const { program, fullName, email, whatsapp, skillLevel, source } = request.body;
+      const catalog = await getWorkshopCatalogEntry(program as ProgramSlug);
+
+      // Attribute to an account when the address already has one. We never
+      // create one: registration would then reject this person with
+      // EMAIL_EXISTS and they would have no password to sign in with.
+      const [existingUser] = await db
+        .select({ id: users.id })
+        .from(users)
+        .where(and(eq(users.email, email), isNull(users.deletedAt)))
+        .limit(1);
+
+      const [alreadyInterested] = await db
+        .select({ id: programInterests.id })
+        .from(programInterests)
+        .where(
+          and(
+            eq(programInterests.program, program),
+            eq(programInterests.email, email),
+            isNull(programInterests.deletedAt),
+          ),
+        )
+        .limit(1);
+
+      if (alreadyInterested) {
+        // Asking twice is not an error, and telling somebody "you already did
+        // this" helps nobody. Refresh what they told us and answer the same way.
+        await db
+          .update(programInterests)
+          .set({
+            fullName,
+            whatsapp,
+            skillLevel: skillLevel ?? null,
+            source: source ?? null,
+            userId: existingUser?.id ?? null,
+            programTitle: catalog.title,
+          })
+          .where(eq(programInterests.id, alreadyInterested.id));
+      } else {
+        await db.insert(programInterests).values({
+          program,
+          programTitle: catalog.title,
+          fullName,
+          email,
+          whatsapp,
+          skillLevel: skillLevel ?? null,
+          source: source ?? null,
+          userId: existingUser?.id ?? null,
+        });
+      }
+
+      request.log.info({ program, hasAccount: Boolean(existingUser) }, 'programme interest noted');
+
+      return { ok: true, programTitle: catalog.title };
+    },
+  );
+}
+
 export async function adminWorkshopsRoutes(app: FastifyInstance): Promise<void> {
   const typed = app.withTypeProvider<ZodTypeProvider>();
 
@@ -676,6 +772,43 @@ export async function adminWorkshopsRoutes(app: FastifyInstance): Promise<void> 
           passId: r.passId,
           failureReason: r.failureReason,
           paidAt: r.paidAt?.toISOString() ?? null,
+          createdAt: r.createdAt.toISOString(),
+        })),
+      };
+    },
+  );
+
+  typed.get(
+    '/interests',
+    {
+      schema: {
+        tags: ['Admin'],
+        summary: 'List people who asked to hear about a future session',
+        security: [{ bearerAuth: [] }],
+      },
+    },
+    async () => {
+      const rows = await db
+        .select()
+        .from(programInterests)
+        .where(isNull(programInterests.deletedAt))
+        .orderBy(desc(programInterests.createdAt));
+
+      return {
+        interests: rows.map((r) => ({
+          id: r.publicId,
+          program: r.program,
+          programTitle: r.programTitle,
+          fullName: r.fullName,
+          email: r.email,
+          whatsapp: r.whatsapp,
+          skillLevel: r.skillLevel,
+          // True when this address already belongs to an account, so you can
+          // tell a new lead from an existing learner wanting the next session.
+          hasAccount: r.userId !== null,
+          source: r.source,
+          contactedAt: r.contactedAt?.toISOString() ?? null,
+          notes: r.notes,
           createdAt: r.createdAt.toISOString(),
         })),
       };

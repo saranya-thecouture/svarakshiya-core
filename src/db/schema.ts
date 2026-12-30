@@ -787,6 +787,51 @@ export const appPreferences = pgTable('app_preferences', {
     .notNull(),
 });
 
+/**
+ * Somebody who asked to be told about a programme, not somebody who bought one.
+ *
+ * Deliberately NOT a row in `users`. Registration rejects an address that
+ * already has an account (409 EMAIL_EXISTS) and offers no way to claim a
+ * passwordless one, and email/username/phone all carry unique indexes — so
+ * minting an account here would permanently lock the person out of enrolling
+ * later, which is exactly the person most likely to want to.
+ *
+ * `userId` is filled in when the address already belongs to an account, so an
+ * existing learner asking about a new masterclass is still attributed to them.
+ * It stays null for everyone else until they sign up of their own accord.
+ */
+export const programInterests = pgTable(
+  'program_interests',
+  {
+    id: bigint('id', { mode: 'number' }).generatedAlwaysAsIdentity().primaryKey(),
+    publicId: uuid('public_id').defaultRandom().notNull().unique(),
+    program: text('program').notNull(),
+    programTitle: text('program_title').notNull(),
+    fullName: text('full_name').notNull(),
+    email: text('email').notNull(),
+    whatsapp: text('whatsapp').notNull(),
+    skillLevel: text('skill_level'),
+    /** The account this address belongs to, when it already has one. */
+    userId: bigint('user_id', { mode: 'number' }).references(() => users.id),
+    /** Which page the person came from, for judging where demand is coming from. */
+    source: text('source'),
+    /** Set by staff once this person has actually been followed up with. */
+    contactedAt: timestamp('contacted_at', { withTimezone: true }),
+    notes: text('notes'),
+    ...timestamps,
+  },
+  (table) => [
+    index('program_interests_program_idx').on(table.program),
+    index('program_interests_email_idx').on(table.email),
+    index('program_interests_user_idx').on(table.userId),
+    // One standing interest per person per programme: submitting again updates
+    // the details rather than leaving two rows to mail twice.
+    uniqueIndex('program_interests_program_email_active_idx')
+      .on(table.program, table.email)
+      .where(sql`${table.deletedAt} IS NULL`),
+  ],
+);
+
 export const workshopRegistrations = pgTable(
   'workshop_registrations',
   {

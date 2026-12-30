@@ -325,6 +325,12 @@ const ALL_ENV_API_PERMISSIONS = [
     permissionKey: null,
   },
   {
+    method: 'POST',
+    routePattern: '/api/v1/public/workshops/interest',
+    isPublic: true,
+    permissionKey: null,
+  },
+  {
     method: 'GET',
     routePattern: '/api/v1/admin/workshops/registrations',
     isPublic: false,
@@ -339,6 +345,12 @@ const ALL_ENV_API_PERMISSIONS = [
   {
     method: 'GET',
     routePattern: '/api/v1/admin/workshops/audit-logs',
+    isPublic: false,
+    permissionKey: 'admin:access',
+  },
+  {
+    method: 'GET',
+    routePattern: '/api/v1/admin/workshops/interests',
     isPublic: false,
     permissionKey: 'admin:access',
   },
