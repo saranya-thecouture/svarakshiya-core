@@ -593,7 +593,23 @@ export async function workshopsRoutes(app: FastifyInstance): Promise<void> {
       const payload = JSON.parse(rawBody.toString('utf8')) as {
         event?: string;
         payload?: {
-          payment?: { entity?: { id?: string; order_id?: string } };
+          payment?: {
+            entity?: {
+              id?: string;
+              order_id?: string;
+              // Razorpay's own account of why it failed. Four fields rather
+              // than one: `description` is for a human, `reason` and `code`
+              // are stable enough to group by, and `step` says how far the
+              // payer got — which is what tells a follow-up call apart from
+              // "their bank declined" and "they never finished entering OTP".
+              error_code?: string;
+              error_description?: string;
+              error_reason?: string;
+              error_source?: string;
+              error_step?: string;
+              method?: string;
+            };
+          };
           order?: { entity?: { id?: string } };
         };
       };
@@ -630,6 +646,70 @@ export async function workshopsRoutes(app: FastifyInstance): Promise<void> {
           httpStatus: 200,
           requestJson: payload as unknown as Record<string, unknown>,
           responseJson: { received: true, passId },
+        });
+      } else if (payload.event === 'payment.failed') {
+        // The browser already reports this through /mark-failed, but only if it
+        // survives long enough to make the call. A closed tab, a dead network or
+        // a phone that slept lose it. This is the same truth from Razorpay's
+        // side, so a failed attempt is recorded either way.
+        const entity = payload.payload?.payment?.entity;
+        const orderId = entity?.order_id ?? null;
+        const paymentId = entity?.id ?? null;
+
+        const reason =
+          entity?.error_description ??
+          entity?.error_reason ??
+          entity?.error_code ??
+          'Payment failed at Razorpay';
+
+        let regId: number | null = null;
+        if (orderId) {
+          const [reg] = await db
+            .select()
+            .from(workshopRegistrations)
+            .where(
+              and(
+                eq(workshopRegistrations.razorpayOrderId, orderId),
+                isNull(workshopRegistrations.deletedAt),
+              ),
+            )
+            .limit(1);
+
+          // Never walk back a paid seat. A retry after a first failed attempt
+          // can deliver the events out of order, and the money is what counts.
+          if (reg && reg.status !== 'paid') {
+            regId = reg.id;
+            await db
+              .update(workshopRegistrations)
+              .set({
+                status: 'failed',
+                failureReason: reason.slice(0, 300),
+                razorpayPaymentId: paymentId ?? reg.razorpayPaymentId,
+              })
+              .where(eq(workshopRegistrations.id, reg.id));
+          } else if (reg) {
+            regId = reg.id;
+          }
+        }
+
+        await recordPaymentAuditLog({
+          registrationId: regId,
+          source: 'razor_payment',
+          action: 'webhook_payment_failed',
+          razorpayOrderId: orderId,
+          razorpayPaymentId: paymentId,
+          httpStatus: 200,
+          requestJson: payload as unknown as Record<string, unknown>,
+          responseJson: {
+            received: true,
+            reason,
+            errorCode: entity?.error_code ?? null,
+            errorReason: entity?.error_reason ?? null,
+            errorSource: entity?.error_source ?? null,
+            errorStep: entity?.error_step ?? null,
+            method: entity?.method ?? null,
+            matchedRegistration: regId !== null,
+          },
         });
       } else {
         await recordPaymentAuditLog({
