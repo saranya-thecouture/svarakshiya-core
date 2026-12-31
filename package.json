@@ -37,7 +37,7 @@
     "otp:show": "tsx src/db/showOtp.ts"
   },
   "lint-staged": {
-    "*.{ts,tsx,js,mjs,cjs,json,md}": [
+    "*.{ts,tsx,js,mjs,cjs,json,md,html,css,yml,yaml}": [
       "prettier --write"
     ],
     "*.{ts,tsx}": [
