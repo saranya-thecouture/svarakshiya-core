@@ -54,6 +54,8 @@ erDiagram
         text phone UK
         boolean is_active
         timestamptz email_verified_at "null until confirmed; set at creation for Google"
+        integer failed_login_attempts "consecutive failures; cleared on a good password"
+        timestamptz locked_until "escalating lock after 5; expires on its own"
         timestamptz last_login_at
         timestamptz deleted_at
     }
