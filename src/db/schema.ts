@@ -975,6 +975,14 @@ export const programs = pgTable(
     /** Strikethrough / "was" price, display only. */
     mrpPaise: integer('mrp_paise'),
     currency: text('currency').default('INR').notNull(),
+    /**
+     * 'open': the page takes payment. 'closed': it collects interest instead.
+     * Distinct from is_active, which decides whether the offering exists at
+     * all - a closed programme is still shown, still priced, still wanted.
+     */
+    registrationMode: text('registration_mode').default('closed').notNull(),
+    /** Prefix for the pass issued on payment, e.g. SVK in SVK-1006. */
+    passPrefix: text('pass_prefix').default('SVK').notNull(),
     /** NULL = lifetime access. */
     accessDurationDays: integer('access_duration_days'),
     isActive: boolean('is_active').default(true).notNull(),

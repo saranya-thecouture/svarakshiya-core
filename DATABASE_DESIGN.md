@@ -269,6 +269,8 @@ erDiagram
         int price_paise
         int mrp_paise "strike-through price, nullable"
         text currency "INR"
+        text registration_mode "open takes payment; closed collects interest"
+        text pass_prefix "prefix of the pass issued on payment, e.g. SVK"
         int access_duration_days "null = no expiry"
         boolean is_active
         int sort_order
