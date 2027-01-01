@@ -22,6 +22,7 @@ import { getPreferenceString } from '../config/config.service.js';
 import { sendTemplatedEmail } from '../mail/mail.service.js';
 import {
   confirmVerificationCode,
+  ensureSignupCode,
   isAwaitingVerification,
   isSignupOtpRequired,
   issueVerificationCode,
@@ -409,6 +410,8 @@ export async function loginWithPassword(input: LoginBody) {
     .select({
       id: users.id,
       publicId: users.publicId,
+      email: users.email,
+      username: users.username,
       passwordHash: users.passwordHash,
       isActive: users.isActive,
       failedLoginAttempts: users.failedLoginAttempts,
@@ -445,11 +448,27 @@ export async function loginWithPassword(input: LoginBody) {
   await clearFailedLogins(user.id, user.failedLoginAttempts);
 
   if (await isAwaitingVerification(user.id)) {
-    throw new AppError(
-      403,
-      'EMAIL_NOT_VERIFIED',
-      'Confirm your email address to finish setting up this account.',
-    );
+    // The password was right, so this is the account's owner at a screen
+    // that cannot let them in. Refusing alone would strand them exactly as
+    // registration used to: put a usable code in their inbox and answer in
+    // the shape the client already routes to the confirmation step.
+    const [profile] = await db
+      .select({ firstName: userProfiles.firstName })
+      .from(userProfiles)
+      .where(eq(userProfiles.userId, user.id))
+      .limit(1);
+
+    const { expiresAt } = await ensureSignupCode({
+      userId: user.id,
+      email: user.email,
+      studentName: profile?.firstName ?? user.username,
+    });
+
+    return {
+      verificationRequired: true as const,
+      email: user.email,
+      expiresAt: expiresAt.toISOString(),
+    };
   }
 
   await db.update(users).set({ lastLoginAt: new Date() }).where(eq(users.id, user.id));

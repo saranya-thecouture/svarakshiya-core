@@ -167,6 +167,33 @@ export async function isAwaitingVerification(userId: number): Promise<boolean> {
   return Boolean(row);
 }
 
+/**
+ * Makes sure there is a code the person can use, without ever refusing.
+ *
+ * resendVerificationCode throws on the cooldown and on the send cap, which is
+ * right when someone clicks "resend" - they asked, so they are owed an answer.
+ * It is wrong on a sign-in, where the code is a side effect of getting them to
+ * the confirmation screen: a 429 there would replace a screen they can act on
+ * with an error they cannot. So a live code is reused as it stands, and a
+ * throttled resend falls back to the code already in their inbox.
+ */
+export async function ensureSignupCode(params: {
+  userId: number;
+  email: string;
+  studentName: string;
+}): Promise<{ expiresAt: Date }> {
+  const pending = await findPending(params.userId);
+  if (!pending) {
+    return issueVerificationCode(params);
+  }
+
+  const sinceLastSend = (Date.now() - pending.lastSentAt.getTime()) / 1000;
+  if (sinceLastSend < RESEND_COOLDOWN_SECONDS || pending.sendCount >= MAX_SENDS) {
+    return { expiresAt: pending.expiresAt };
+  }
+
+  return resendVerificationCode(params);
+}
 /** Checks a submitted code and, if it is right, marks the address confirmed. */
 export async function confirmVerificationCode(userId: number, code: string): Promise<void> {
   const pending = await findPending(userId);
