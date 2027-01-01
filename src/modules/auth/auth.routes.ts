@@ -8,6 +8,7 @@ import {
   googleAuthBodySchema,
   googleLinkBodySchema,
   loginBodySchema,
+  loginResponseSchema,
   logoutBodySchema,
   meResponseSchema,
   refreshBodySchema,
@@ -114,7 +115,7 @@ export async function authRoutes(app: FastifyInstance): Promise<void> {
         summary: 'Sign in with email or username and password',
         body: loginBodySchema,
         response: {
-          200: authTokensResponseSchema,
+          200: loginResponseSchema,
         },
       },
     },
