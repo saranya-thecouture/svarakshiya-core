@@ -16,6 +16,7 @@ import {
 } from '../../db/schema.js';
 import { AppError } from '../../lib/errors.js';
 import { sendTemplatedEmail } from '../mail/mail.service.js';
+import { grantProgramAccess } from './program-access.service.js';
 import { phoneSchema } from '../../lib/phone.js';
 
 /** 'open' takes payment; 'closed' collects interest instead. */
@@ -136,6 +137,29 @@ async function markRegistrationPaid(
       .limit(1);
     return current ?? reg;
   }
+
+  // What the money bought. Before the email, so the confirmation is only sent
+  // once access actually exists; a failure here leaves the seat paid and
+  // audited, which an operator can put right, rather than promising access
+  // that never arrived.
+  const grant = await grantProgramAccess(updated).catch((err: unknown) => {
+    console.error('[workshops] failed to grant programme access:', err);
+    return null;
+  });
+
+  await recordPaymentAuditLog({
+    userId: grant?.userId ?? null,
+    registrationId: reg.id,
+    action: 'program_access_granted',
+    razorpayPaymentId,
+    responseJson: grant
+      ? {
+          createdAccount: grant.createdAccount,
+          grantedRoleSlugs: grant.grantedRoleSlugs,
+          skipped: grant.skipped ?? null,
+        }
+      : { failed: true },
+  });
 
   void sendTemplatedEmail({
     to: reg.email,
@@ -1099,6 +1123,8 @@ export async function adminWorkshopsRoutes(app: FastifyInstance): Promise<void> 
           razorpayOrderId: r.razorpayOrderId,
           razorpayPaymentId: r.razorpayPaymentId,
           status: r.status,
+          /** A paid seat that did not become an account is worth chasing. */
+          hasAccount: r.userId !== null,
           passId: r.passId,
           failureReason: r.failureReason,
           paidAt: r.paidAt?.toISOString() ?? null,

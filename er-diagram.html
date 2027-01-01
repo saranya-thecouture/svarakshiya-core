@@ -822,6 +822,7 @@
                 ['razorpay_order_id', 'text?', []],
                 ['razorpay_payment_id', 'text?', []],
                 ['status', 'text', []],
+                ['user_id', 'bigint?', ['fk']],
                 ['pass_id', 'text?', []],
                 ['failure_reason', 'text?', []],
                 ['paid_at', 'timestamptz?', []],
@@ -891,6 +892,7 @@
         ['payment_ledger', 'users'],
         ['payment_audit_log', 'users'],
         ['payment_audit_log', 'workshop_registrations'],
+        ['workshop_registrations', 'users'],
       ];
 
       const board = document.getElementById('board');

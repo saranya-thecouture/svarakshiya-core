@@ -134,6 +134,13 @@
       "when": 1798836278412,
       "tag": "0018_program_registration_mode",
       "breakpoints": true
+    },
+    {
+      "idx": 19,
+      "version": "7",
+      "when": 1798839030435,
+      "tag": "0019_registration_user_link",
+      "breakpoints": true
     }
   ]
 }

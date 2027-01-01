@@ -1,0 +1,2 @@
+ALTER TABLE "workshop_registrations" ADD COLUMN "user_id" bigint;--> statement-breakpoint
+ALTER TABLE "workshop_registrations" ADD CONSTRAINT "workshop_registrations_user_id_users_id_fk" FOREIGN KEY ("user_id") REFERENCES "public"."users"("id") ON DELETE set null ON UPDATE no action;

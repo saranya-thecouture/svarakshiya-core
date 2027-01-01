@@ -243,6 +243,7 @@ erDiagram
     payment_orders ||--o{ payment_ledger : "money moved"
     users ||--o{ payment_audit_log : "gateway calls"
     workshop_registrations ||--o{ payment_audit_log : "gateway calls"
+    users ||--o{ workshop_registrations : "granted access to"
 
     course_roles {
         bigint id PK
@@ -339,6 +340,7 @@ erDiagram
         text razorpay_order_id
         text razorpay_payment_id
         text status "pending | paid | failed"
+        bigint user_id FK "the account the payment granted access to"
         text pass_id
         text failure_reason
         timestamptz paid_at
@@ -348,6 +350,11 @@ erDiagram
 > `workshop_registrations` predates `payment_orders` and still carries its own buyer and
 > gateway columns. Phase 4 bridges it onto `payment_orders` + `payment_ledger` so there is one
 > record of money taken, rather than two shapes to reconcile.
+
+> A paid registration is given what it bought: the buyer's account is found by address or
+> created unconfirmed, and every role in `program_roles` for that programme is attached.
+> `user_id` records which account, so a paid seat that never became one is visible rather
+> than silently lost.
 
 ### 2E. Direct Messaging
 
