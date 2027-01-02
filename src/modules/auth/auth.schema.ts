@@ -146,6 +146,12 @@ export const verificationRequiredResponseSchema = z.object({
  * is on. A union keeps the generated client honest about that, instead of
  * letting it assume tokens are always there.
  */
+/** Sign-in answers the same way when the address is still unconfirmed. */
+export const loginResponseSchema = z.union([
+  authTokensResponseSchema,
+  verificationRequiredResponseSchema,
+]);
+
 export const registerResponseSchema = z.union([
   authTokensResponseSchema,
   verificationRequiredResponseSchema,

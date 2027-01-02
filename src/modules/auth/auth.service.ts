@@ -22,6 +22,7 @@ import { getPreferenceString } from '../config/config.service.js';
 import { sendTemplatedEmail } from '../mail/mail.service.js';
 import {
   confirmVerificationCode,
+  ensureSignupCode,
   isAwaitingVerification,
   isSignupOtpRequired,
   issueVerificationCode,
@@ -153,6 +154,63 @@ async function issueSessionTokens(
   };
 }
 
+/**
+ * Hands an unconfirmed account to whoever is registering the address now.
+ * Everything the form supplies is overwritten, including the password, so
+ * nothing from the abandoned attempt survives; a fresh code goes out and the
+ * account stays shut until it is entered.
+ */
+async function reclaimUnverifiedAccount(userId: number, input: RegisterBody) {
+  const passwordHash = await bcrypt.hash(input.password, BCRYPT_ROUNDS);
+
+  await db.transaction(async (tx) => {
+    await tx
+      .update(users)
+      .set({
+        username: input.username,
+        phone: input.phone ?? null,
+        passwordHash,
+      })
+      .where(eq(users.id, userId));
+
+    await tx
+      .insert(userProfiles)
+      .values({
+        userId,
+        firstName: input.firstName,
+        lastName: input.lastName ?? null,
+      })
+      .onConflictDoUpdate({
+        target: userProfiles.userId,
+        set: { firstName: input.firstName, lastName: input.lastName ?? null },
+      });
+
+    // The first attempt may have died before the role was attached, or the
+    // account may predate the default role entirely.
+    const [defaultRole] = await tx
+      .select({ id: roles.id })
+      .from(roles)
+      .where(and(eq(roles.slug, DEFAULT_ROLE_SLUG), isNull(roles.deletedAt)))
+      .limit(1);
+
+    if (defaultRole) {
+      await tx.insert(userRoles).values({ userId, roleId: defaultRole.id }).onConflictDoNothing();
+    }
+  });
+
+  const { expiresAt } = await issueVerificationCode({
+    userId,
+    email: input.email,
+    studentName: input.firstName,
+  });
+
+  return {
+    verificationRequired: true as const,
+    email: input.email,
+    expiresAt: expiresAt.toISOString(),
+  };
+}
+
 export async function registerWithPassword(input: RegisterBody, deviceInfo?: string) {
   const existing = await db
     .select({ id: users.id, email: users.email, username: users.username, phone: users.phone })
@@ -166,17 +224,34 @@ export async function registerWithPassword(input: RegisterBody, deviceInfo?: str
           input.phone ? eq(users.phone, input.phone) : undefined,
         ),
       ),
-    )
-    .limit(1);
+    );
 
-  const conflict = existing[0];
-  if (conflict) {
-    if (conflict.email === input.email) {
-      throw new AppError(409, 'EMAIL_EXISTS', 'An account with this email already exists');
-    }
-    if (conflict.username === input.username) {
+  const emailOwner = existing.find((row) => row.email === input.email);
+  const usernameOwner = existing.find((row) => row.username === input.username);
+  const phoneOwner = input.phone ? existing.find((row) => row.phone === input.phone) : undefined;
+
+  // An abandoned signup leaves a real row behind. The address is taken, the
+  // password is one nobody finished choosing, and the form can only say it
+  // exists - there is no way forward from there. Nobody is behind an account
+  // that never confirmed its address, so this registration takes it over
+  // instead of stranding the address for good.
+  if (emailOwner && (await isAwaitingVerification(emailOwner.id))) {
+    if (usernameOwner && usernameOwner.id !== emailOwner.id) {
       throw new AppError(409, 'USERNAME_EXISTS', 'This username is already taken');
     }
+    if (phoneOwner && phoneOwner.id !== emailOwner.id) {
+      throw new AppError(409, 'PHONE_EXISTS', 'An account with this phone number already exists');
+    }
+    return reclaimUnverifiedAccount(emailOwner.id, input);
+  }
+
+  if (emailOwner) {
+    throw new AppError(409, 'EMAIL_EXISTS', 'An account with this email already exists');
+  }
+  if (usernameOwner) {
+    throw new AppError(409, 'USERNAME_EXISTS', 'This username is already taken');
+  }
+  if (phoneOwner) {
     throw new AppError(409, 'PHONE_EXISTS', 'An account with this phone number already exists');
   }
 
@@ -335,6 +410,8 @@ export async function loginWithPassword(input: LoginBody) {
     .select({
       id: users.id,
       publicId: users.publicId,
+      email: users.email,
+      username: users.username,
       passwordHash: users.passwordHash,
       isActive: users.isActive,
       failedLoginAttempts: users.failedLoginAttempts,
@@ -371,11 +448,27 @@ export async function loginWithPassword(input: LoginBody) {
   await clearFailedLogins(user.id, user.failedLoginAttempts);
 
   if (await isAwaitingVerification(user.id)) {
-    throw new AppError(
-      403,
-      'EMAIL_NOT_VERIFIED',
-      'Confirm your email address to finish setting up this account.',
-    );
+    // The password was right, so this is the account's owner at a screen
+    // that cannot let them in. Refusing alone would strand them exactly as
+    // registration used to: put a usable code in their inbox and answer in
+    // the shape the client already routes to the confirmation step.
+    const [profile] = await db
+      .select({ firstName: userProfiles.firstName })
+      .from(userProfiles)
+      .where(eq(userProfiles.userId, user.id))
+      .limit(1);
+
+    const { expiresAt } = await ensureSignupCode({
+      userId: user.id,
+      email: user.email,
+      studentName: profile?.firstName ?? user.username,
+    });
+
+    return {
+      verificationRequired: true as const,
+      email: user.email,
+      expiresAt: expiresAt.toISOString(),
+    };
   }
 
   await db.update(users).set({ lastLoginAt: new Date() }).where(eq(users.id, user.id));
