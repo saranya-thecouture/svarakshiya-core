@@ -847,6 +847,13 @@ export const workshopRegistrations = pgTable(
     razorpayOrderId: text('razorpay_order_id'),
     razorpayPaymentId: text('razorpay_payment_id'),
     status: text('status').default('pending').notNull(),
+    /**
+     * The account this registration granted access to, once it paid. Null
+     * while unpaid, and null for a paid row whose grant has not run yet.
+     */
+    userId: bigint('user_id', { mode: 'number' }).references(() => users.id, {
+      onDelete: 'set null',
+    }),
     passId: text('pass_id'),
     failureReason: text('failure_reason'),
     paidAt: timestamp('paid_at', { withTimezone: true }),
