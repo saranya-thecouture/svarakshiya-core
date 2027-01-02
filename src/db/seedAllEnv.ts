@@ -6,6 +6,7 @@ import {
   appPreferences,
   featureFlags,
   permissions,
+  programs,
   rolePermissions,
   roles,
   templates,
@@ -15,6 +16,34 @@ import {
 } from './schema.js';
 import { BRAND_NAME } from '../config/brand.js';
 import { DEFAULT_TEMPLATE_SEEDS } from '../modules/config/email-templates.defaults.js';
+
+/**
+ * The two offerings that already have a page on the landing site. They move
+ * here so price, open/closed and the pass prefix are Admin's to change; the
+ * pages themselves stay in code, where the copy was written and checked.
+ *
+ * registrationMode mirrors what each page does today, so seeding changes
+ * nothing a visitor sees: the blouse masterclass takes payment, the kurti one
+ * collects interest.
+ */
+const SEED_PROGRAMS = [
+  {
+    slug: '2-day-blouse-masterclass',
+    title: '2-Day Live Blouse Masterclass: Deep Neck – 3-Dart Choli Blouse',
+    priceInr: 1999,
+    mrpInr: 14999,
+    registrationMode: 'open',
+    legacyPreferenceKey: 'workshop_blouse_price_inr',
+  },
+  {
+    slug: '3-hour-kurti-masterclass',
+    title: '3-Hour Live Kurti Pattern Making Masterclass',
+    priceInr: 199,
+    mrpInr: null,
+    registrationMode: 'closed',
+    legacyPreferenceKey: 'workshop_kurti_price_inr',
+  },
+] as const;
 
 const ALL_ENV_ROLES = [
   { slug: 'default', name: 'Default Member', rank: 0, isSystem: true },
@@ -886,6 +915,38 @@ async function seedAllEnv(): Promise<void> {
   ];
   for (const p of defaultPrefs) {
     await db.insert(appPreferences).values(p).onConflictDoNothing({ target: appPreferences.key });
+  }
+
+  // Whatever price is live now is the one to keep: an environment may have
+  // had it changed in Admin Config, and seeding must not quietly undo that.
+  const livePrices = await db
+    .select({ key: appPreferences.key, value: appPreferences.value })
+    .from(appPreferences);
+  const priceByKey = new Map(livePrices.map((p) => [p.key, p.value]));
+
+  for (const p of SEED_PROGRAMS) {
+    const [existing] = await db
+      .select({ id: programs.id })
+      .from(programs)
+      .where(and(eq(programs.slug, p.slug), isNull(programs.deletedAt)))
+      .limit(1);
+
+    // Already there means Admin owns it now. Re-running must not reset a
+    // price, a mode or a role someone set on purpose.
+    if (existing) continue;
+
+    const raw = Number(priceByKey.get(p.legacyPreferenceKey));
+    const priceInr = Number.isFinite(raw) && raw >= 1 ? Math.floor(raw) : p.priceInr;
+
+    await db.insert(programs).values({
+      slug: p.slug,
+      title: p.title,
+      kind: 'workshop',
+      pricePaise: priceInr * 100,
+      mrpPaise: p.mrpInr === null ? null : p.mrpInr * 100,
+      registrationMode: p.registrationMode,
+    });
+    console.log(`Seeded programme "${p.slug}" at ₹${priceInr} (${p.registrationMode}).`);
   }
 
   // Ensure any users created before RBAC was seeded receive the default role

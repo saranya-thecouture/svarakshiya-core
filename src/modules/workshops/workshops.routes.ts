@@ -1,5 +1,5 @@
 import crypto from 'node:crypto';
-import { and, desc, eq, isNotNull, isNull, lt, ne } from 'drizzle-orm';
+import { and, desc, eq, inArray, isNotNull, isNull, lt, ne } from 'drizzle-orm';
 import type { FastifyBaseLogger, FastifyInstance } from 'fastify';
 import type { ZodTypeProvider } from 'fastify-type-provider-zod';
 import { z } from 'zod';
@@ -7,39 +7,48 @@ import { env } from '../../config/env.js';
 import { db } from '../../db/index.js';
 import {
   programInterests,
+  programRoles,
+  programs,
+  roles,
   users,
   workshopRegistrations,
   paymentAuditLog,
 } from '../../db/schema.js';
 import { AppError } from '../../lib/errors.js';
-import { getPreferenceString } from '../config/config.service.js';
 import { sendTemplatedEmail } from '../mail/mail.service.js';
 import { phoneSchema } from '../../lib/phone.js';
 
-const WORKSHOP_CATALOG = {
-  '3-hour-kurti-masterclass': {
-    title: '3-Hour Live Kurti Pattern Making Masterclass',
-    defaultAmountInr: 199,
-    preferenceKey: 'workshop_kurti_price_inr',
-  },
-  '2-day-blouse-masterclass': {
-    title: '2-Day Live Blouse Masterclass: Deep Neck – 3-Dart Choli Blouse',
-    defaultAmountInr: 1999,
-    preferenceKey: 'workshop_blouse_price_inr',
-  },
-} as const;
+/** 'open' takes payment; 'closed' collects interest instead. */
+type RegistrationMode = 'open' | 'closed';
 
-type ProgramSlug = keyof typeof WORKSHOP_CATALOG;
+function toMode(value: string): RegistrationMode {
+  return value === 'open' ? 'open' : 'closed';
+}
 
-async function getWorkshopCatalogEntry(program: ProgramSlug) {
-  const entry = WORKSHOP_CATALOG[program];
-  const raw = await getPreferenceString(entry.preferenceKey, String(entry.defaultAmountInr));
-  const parsed = Math.floor(Number(raw));
-  const amountInr = Number.isFinite(parsed) && parsed >= 1 ? parsed : entry.defaultAmountInr;
+/**
+ * A programme as the public pages need it. Reading this from the table is
+ * what lets Admin change a price or close registrations without a deploy.
+ * Missing or inactive is a 404 rather than a default: a page quoting a price
+ * nobody configured would be worse than one that says the offering is gone.
+ */
+async function getWorkshopCatalogEntry(program: string) {
+  const [row] = await db
+    .select()
+    .from(programs)
+    .where(and(eq(programs.slug, program), isNull(programs.deletedAt)))
+    .limit(1);
+
+  if (!row || !row.isActive) {
+    throw new AppError(404, 'PROGRAM_NOT_FOUND', 'No such programme is open for registration');
+  }
+
+  const amountInr = Math.floor(row.pricePaise / 100);
   return {
-    title: entry.title,
+    title: row.title,
     amountInr,
     priceDisplay: `₹${amountInr.toLocaleString('en-IN')}/-`,
+    registrationMode: toMode(row.registrationMode),
+    passPrefix: row.passPrefix,
   };
 }
 
@@ -50,8 +59,22 @@ function verifyHmacSha256(payload: string | Buffer, secret: string, signature: s
   return a.length === b.length && crypto.timingSafeEqual(a, b);
 }
 
-function buildPassId(registrationId: number): string {
-  return `SVK-${String(1000 + registrationId)}`;
+function buildPassId(registrationId: number, prefix: string): string {
+  return `${prefix}-${String(1000 + registrationId)}`;
+}
+
+/**
+ * The prefix set for this programme, falling back to the house one. A pass is
+ * issued at the moment money lands, so a missing programme row must not be
+ * what stops it: the payment is real either way.
+ */
+async function passPrefixFor(program: string): Promise<string> {
+  const [row] = await db
+    .select({ passPrefix: programs.passPrefix })
+    .from(programs)
+    .where(and(eq(programs.slug, program), isNull(programs.deletedAt)))
+    .limit(1);
+  return row?.passPrefix ?? 'SVK';
 }
 
 async function recordPaymentAuditLog(entry: {
@@ -90,7 +113,7 @@ async function markRegistrationPaid(
     return reg;
   }
 
-  const passId = reg.passId ?? buildPassId(reg.id);
+  const passId = reg.passId ?? buildPassId(reg.id, await passPrefixFor(reg.program));
   const paidAt = reg.paidAt ?? new Date();
 
   const [updated] = await db
@@ -290,16 +313,24 @@ export async function workshopsRoutes(app: FastifyInstance): Promise<void> {
       },
     },
     async () => {
-      const [kurti, blouse] = await Promise.all([
-        getWorkshopCatalogEntry('3-hour-kurti-masterclass'),
-        getWorkshopCatalogEntry('2-day-blouse-masterclass'),
-      ]);
-      return {
-        programs: {
-          '3-hour-kurti-masterclass': kurti,
-          '2-day-blouse-masterclass': blouse,
-        },
-      };
+      const rows = await db
+        .select()
+        .from(programs)
+        .where(and(eq(programs.isActive, true), isNull(programs.deletedAt)))
+        .orderBy(programs.sortOrder, programs.id);
+
+      const catalogue: Record<string, unknown> = {};
+      for (const row of rows) {
+        const amountInr = Math.floor(row.pricePaise / 100);
+        catalogue[row.slug] = {
+          title: row.title,
+          amountInr,
+          priceDisplay: `₹${amountInr.toLocaleString('en-IN')}/-`,
+          registrationMode: toMode(row.registrationMode),
+          mrpInr: row.mrpPaise === null ? null : Math.floor(row.mrpPaise / 100),
+        };
+      }
+      return { programs: catalogue };
     },
   );
 
@@ -310,7 +341,7 @@ export async function workshopsRoutes(app: FastifyInstance): Promise<void> {
         tags: ['Workshops'],
         summary: 'Create a public workshop registration lead and Razorpay order',
         body: z.object({
-          program: z.enum(['3-hour-kurti-masterclass', '2-day-blouse-masterclass']),
+          program: z.string().trim().min(1).max(120),
           fullName: z.string().trim().min(2).max(120),
           email: z
             .string()
@@ -323,6 +354,20 @@ export async function workshopsRoutes(app: FastifyInstance): Promise<void> {
       },
     },
     async (request) => {
+      const { program, fullName, email, whatsapp, skillLevel } = request.body;
+
+      // What is being asked for comes first. Whether this server can take a
+      // card is our problem; a programme that is not open is the answer to
+      // the request either way, and saying so does not depend on our keys.
+      const catalog = await getWorkshopCatalogEntry(program);
+      if (catalog.registrationMode !== 'open') {
+        throw new AppError(
+          409,
+          'REGISTRATION_CLOSED',
+          'Registration for this programme is not open. Please register your interest instead.',
+        );
+      }
+
       if (!env.RAZORPAY_KEY_ID || !env.RAZORPAY_KEY_SECRET) {
         throw new AppError(
           503,
@@ -331,8 +376,6 @@ export async function workshopsRoutes(app: FastifyInstance): Promise<void> {
         );
       }
 
-      const { program, fullName, email, whatsapp, skillLevel } = request.body;
-      const catalog = await getWorkshopCatalogEntry(program as ProgramSlug);
       const amountInPaise = catalog.amountInr * 100;
       const receipt = `ws_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`;
 
@@ -745,7 +788,7 @@ export async function programInterestRoutes(app: FastifyInstance): Promise<void>
         tags: ['Workshops'],
         summary: 'Register interest in a future session of a programme',
         body: z.object({
-          program: z.enum(['3-hour-kurti-masterclass', '2-day-blouse-masterclass']),
+          program: z.string().trim().min(1).max(120),
           fullName: z.string().trim().min(2).max(120),
           email: z
             .string()
@@ -760,7 +803,7 @@ export async function programInterestRoutes(app: FastifyInstance): Promise<void>
     },
     async (request) => {
       const { program, fullName, email, whatsapp, skillLevel, source } = request.body;
-      const catalog = await getWorkshopCatalogEntry(program as ProgramSlug);
+      const catalog = await getWorkshopCatalogEntry(program);
 
       // Attribute to an account when the address already has one. We never
       // create one: registration would then reject this person with
@@ -817,8 +860,215 @@ export async function programInterestRoutes(app: FastifyInstance): Promise<void>
   );
 }
 
+const programBodySchema = z.object({
+  slug: z
+    .string()
+    .trim()
+    .min(1)
+    .max(120)
+    .regex(/^[a-z0-9-]+$/, 'Use lower-case letters, numbers and hyphens'),
+  title: z.string().trim().min(1).max(200),
+  description: z.string().trim().max(2000).nullish(),
+  priceInr: z.number().int().min(1).max(10_000_000),
+  mrpInr: z.number().int().min(1).max(10_000_000).nullish(),
+  registrationMode: z.enum(['open', 'closed']),
+  passPrefix: z
+    .string()
+    .trim()
+    .min(1)
+    .max(12)
+    .regex(/^[A-Z0-9]+$/, 'Use capital letters and numbers'),
+  accessDurationDays: z.number().int().min(1).max(36_500).nullish(),
+  isActive: z.boolean(),
+  /** Role slugs a paid registration grants. Empty means the purchase grants nothing. */
+  roleSlugs: z.array(z.string().trim().min(1).max(60)).max(20),
+});
+
+/** The roles a programme grants, by slug, for the rows Admin lists. */
+async function roleSlugsByProgram(): Promise<Map<number, string[]>> {
+  const rows = await db
+    .select({ programId: programRoles.programId, slug: roles.slug })
+    .from(programRoles)
+    .innerJoin(roles, eq(roles.id, programRoles.roleId))
+    .where(and(isNull(programRoles.deletedAt), isNull(roles.deletedAt)));
+
+  const out = new Map<number, string[]>();
+  for (const r of rows) {
+    out.set(r.programId, [...(out.get(r.programId) ?? []), r.slug]);
+  }
+  return out;
+}
+
+/**
+ * Replaces what a programme grants. Rewriting the set rather than diffing it
+ * keeps Admin the single answer to 'what does buying this give you', which is
+ * the whole point of putting it on one screen.
+ */
+async function setProgramRoles(programId: number, roleSlugs: string[]): Promise<void> {
+  const wanted = [...new Set(roleSlugs)];
+  const found = wanted.length
+    ? await db
+        .select({ id: roles.id, slug: roles.slug })
+        .from(roles)
+        .where(and(inArray(roles.slug, wanted), isNull(roles.deletedAt)))
+    : [];
+
+  const missing = wanted.filter((slug) => !found.some((r) => r.slug === slug));
+  if (missing.length) {
+    throw new AppError(400, 'ROLE_NOT_FOUND', `No such role: ${missing.join(', ')}`);
+  }
+
+  await db.transaction(async (tx) => {
+    await tx
+      .update(programRoles)
+      .set({ deletedAt: new Date() })
+      .where(and(eq(programRoles.programId, programId), isNull(programRoles.deletedAt)));
+
+    if (found.length) {
+      await tx.insert(programRoles).values(found.map((r) => ({ programId, roleId: r.id })));
+    }
+  });
+}
+
 export async function adminWorkshopsRoutes(app: FastifyInstance): Promise<void> {
   const typed = app.withTypeProvider<ZodTypeProvider>();
+
+  typed.get(
+    '/programs',
+    {
+      schema: {
+        tags: ['Admin'],
+        summary: 'List registration sets, their pricing and what they grant',
+        security: [{ bearerAuth: [] }],
+      },
+    },
+    async () => {
+      const [rows, grants] = await Promise.all([
+        db
+          .select()
+          .from(programs)
+          .where(isNull(programs.deletedAt))
+          .orderBy(programs.sortOrder, programs.id),
+        roleSlugsByProgram(),
+      ]);
+
+      return {
+        programs: rows.map((p) => ({
+          id: p.publicId,
+          slug: p.slug,
+          title: p.title,
+          description: p.description,
+          priceInr: Math.floor(p.pricePaise / 100),
+          mrpInr: p.mrpPaise === null ? null : Math.floor(p.mrpPaise / 100),
+          registrationMode: toMode(p.registrationMode),
+          passPrefix: p.passPrefix,
+          accessDurationDays: p.accessDurationDays,
+          isActive: p.isActive,
+          roleSlugs: grants.get(p.id) ?? [],
+          createdAt: p.createdAt.toISOString(),
+        })),
+      };
+    },
+  );
+
+  typed.post(
+    '/programs',
+    {
+      schema: {
+        tags: ['Admin'],
+        summary: 'Create a registration set',
+        security: [{ bearerAuth: [] }],
+        body: programBodySchema,
+      },
+    },
+    async (request, reply) => {
+      const b = request.body;
+
+      const [clash] = await db
+        .select({ id: programs.id })
+        .from(programs)
+        .where(and(eq(programs.slug, b.slug), isNull(programs.deletedAt)))
+        .limit(1);
+      if (clash) {
+        throw new AppError(409, 'PROGRAM_SLUG_EXISTS', 'A programme with this slug already exists');
+      }
+
+      const [created] = await db
+        .insert(programs)
+        .values({
+          slug: b.slug,
+          title: b.title,
+          description: b.description ?? null,
+          kind: 'workshop',
+          pricePaise: b.priceInr * 100,
+          mrpPaise: b.mrpInr == null ? null : b.mrpInr * 100,
+          registrationMode: b.registrationMode,
+          passPrefix: b.passPrefix,
+          accessDurationDays: b.accessDurationDays ?? null,
+          isActive: b.isActive,
+        })
+        .returning({ id: programs.id, publicId: programs.publicId });
+
+      if (!created) {
+        throw new AppError(500, 'PROGRAM_CREATE_FAILED', 'Failed to create the programme');
+      }
+
+      await setProgramRoles(created.id, b.roleSlugs);
+      return reply.code(201).send({ id: created.publicId });
+    },
+  );
+
+  typed.patch(
+    '/programs/:id',
+    {
+      schema: {
+        tags: ['Admin'],
+        summary: 'Update a registration set and what it grants',
+        security: [{ bearerAuth: [] }],
+        params: z.object({ id: z.string().uuid() }),
+        body: programBodySchema,
+      },
+    },
+    async (request) => {
+      const b = request.body;
+
+      const [existing] = await db
+        .select({ id: programs.id })
+        .from(programs)
+        .where(and(eq(programs.publicId, request.params.id), isNull(programs.deletedAt)))
+        .limit(1);
+      if (!existing) {
+        throw new AppError(404, 'PROGRAM_NOT_FOUND', 'No such programme');
+      }
+
+      const [slugClash] = await db
+        .select({ id: programs.id })
+        .from(programs)
+        .where(and(eq(programs.slug, b.slug), isNull(programs.deletedAt)))
+        .limit(1);
+      if (slugClash && slugClash.id !== existing.id) {
+        throw new AppError(409, 'PROGRAM_SLUG_EXISTS', 'Another programme already uses this slug');
+      }
+
+      await db
+        .update(programs)
+        .set({
+          slug: b.slug,
+          title: b.title,
+          description: b.description ?? null,
+          pricePaise: b.priceInr * 100,
+          mrpPaise: b.mrpInr == null ? null : b.mrpInr * 100,
+          registrationMode: b.registrationMode,
+          passPrefix: b.passPrefix,
+          accessDurationDays: b.accessDurationDays ?? null,
+          isActive: b.isActive,
+        })
+        .where(eq(programs.id, existing.id));
+
+      await setProgramRoles(existing.id, b.roleSlugs);
+      return { updated: true as const };
+    },
+  );
 
   typed.get(
     '/registrations',
